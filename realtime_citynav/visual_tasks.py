@@ -596,6 +596,7 @@ class VisualTaskManager:
             fl = self.o.flight
             self.spec, self.target_id, self.goal, self._stand_xy = spec, None, None, None
             self._transit_alt = 0.0
+            self._climb_bonus = 0.0
             self.o.active_target_name = spec.describe() or None
             if spec.action == "stop":
                 self._set_state("DONE")
@@ -779,11 +780,20 @@ class VisualTaskManager:
         dist = float(np.linalg.norm(to))
         act = self.spec.action
         arrived = self.goal is not None and np.linalg.norm(np.array([x, y, z]) - self.goal) < 2.0 \
-            and self.o.flight.last_cmd_velocity is not None and np.linalg.norm(self.o.flight.last_cmd_velocity[:2]) < 0.8
+            and self.o.flight.last_cmd_velocity is not None and np.linalg.norm(self.o.flight.last_cmd_velocity) < 0.8
 
         transit_alt = max(SAFE_ALT, top + CLEARANCE)
         if self.state == "APPROACH":
+            # Blocked by something the maps missed (a tree line ahead keeps triggering the
+            # obstacle field)? Climb over it rather than bounce: +1.5 m/s while blocked, max +20 m.
+            fl = self.o.flight
+            now = time.time()
+            dt = min(now - getattr(self, "_t_motion", now), 0.5)
+            self._t_motion = now
+            if fl.last_avoidance_direction is not None and getattr(fl, "last_obstacle_severity", 0) > 0.2:
+                self._climb_bonus = min(getattr(self, "_climb_bonus", 0.0) + 1.5 * dt, 20.0)
             transit_alt = max(transit_alt, self.canopy.height_along((x, y), t.pos, 4.0) + 3.0)
+            transit_alt += getattr(self, "_climb_bonus", 0.0)
             self._transit_alt = transit_alt
         else:
             transit_alt = max(transit_alt, getattr(self, "_transit_alt", 0.0))

@@ -209,3 +209,13 @@ NH_HOUSES = [
      "caption": "Operator: \"land on house 1\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
 ]
 SCENARIOS["nh_houses"] = NH_HOUSES
+
+NH_HOVER = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Find by colour", "text": "move to the red car",
+     "caption": "Operator: \"move to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 6, "speedup": 3.0},
+    {"do": "chat", "section": "Hover over", "text": "hover over the swimming pool",
+     "caption": "Operator: \"hover over the swimming pool\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 6, "speedup": 3.0},
+]
+SCENARIOS["nh_hover"] = NH_HOVER

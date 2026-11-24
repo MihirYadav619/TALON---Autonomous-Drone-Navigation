@@ -664,6 +664,10 @@ class RealtimeFlightController:
             target_z = target[2] if abs(target[2]) > 0.5 else -self.target_altitude
             delta_z = target_z - curr_z
             v_des_z = float(np.clip(delta_z * self.kp, -self.max_speed, self.max_speed))
+            if not self.mock:
+                # never faster than we can brake within the remaining height (accel-limited)
+                v_brake = math.sqrt(2.0 * 0.7 * self.MAX_ACCEL_Z * abs(delta_z))
+                v_des_z = float(np.clip(v_des_z, -v_brake, v_brake))
             if not self.mock and getattr(self, "max_descent_speed", None):
                 v_des_z = min(v_des_z, self.max_descent_speed)      # NED: +z is down
 
