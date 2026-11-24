@@ -74,6 +74,18 @@ class RealtimeFlightController:
         self.orbit_last_angle: Optional[float] = None
         self.orbit_completed: bool = False
 
+        # Visual search when the target is not in memory: hold position and turn the
+        # camera through a full circle; perception locks the target if it comes into view.
+        # (Mock mode keeps the old forward search-cruise, which the kinematic tests use.)
+        self.search_scan_enabled: bool = not self.mock
+        self.search_yaw_rate: float = math.radians(15.0)  # ~8 frames per FOV at 2 FPS
+        self.search_altitude: float = 0.0   # climb here for a clearer view before sweeping
+        self.search_swept: float = 0.0
+        self.search_phase: int = 0          # 0: sweep at current height, 1: climb and sweep again
+        self._search_base_alt: Optional[float] = None
+        self.search_exhausted: bool = False
+        self._search_prev_yaw: Optional[float] = None
+
         # Waypoint continuous curve following state
         self.is_following_path: bool = False
         self.trajectory_path: Optional[List[np.ndarray]] = None
@@ -198,6 +210,16 @@ class RealtimeFlightController:
                 self.is_hovering = False
             else:
                 self.target_position = None
+                self.is_hovering = False
+                self.reset_search()
+
+    def reset_search(self) -> None:
+        """Start a fresh 360-degree visual search from the current heading."""
+        self.search_swept = 0.0
+        self.search_phase = 0
+        self._search_base_alt = None
+        self.search_exhausted = False
+        self._search_prev_yaw = None
 
     def set_orbit_target(
         self,
@@ -592,6 +614,31 @@ class RealtimeFlightController:
             has_arrived = horiz_arrived and vert_arrived
 
             v_des = np.array([v_des_xy[0], v_des_xy[1], v_des_z], dtype=float)
+        elif self.search_scan_enabled:
+            # Target not in memory: hover in place and sweep the camera through 360 degrees.
+            # Phase 0 sweeps at the current height (the forward camera only sees ~30 deg
+            # below the horizon, so nearby ground-level landmarks drop out of view from
+            # high up); phase 1 climbs above rooftops and sweeps again for tall or distant ones.
+            if self._search_base_alt is None:
+                self._search_base_alt = -curr_z
+            scan_alt = self._search_base_alt if self.search_phase == 0 else max(self._search_base_alt, self.search_altitude)
+            climbing = abs((-curr_z) - scan_alt) > 2.0
+            if self._search_prev_yaw is not None and not climbing:
+                d = (curr_yaw - self._search_prev_yaw + math.pi) % (2 * math.pi) - math.pi
+                self.search_swept += abs(d)
+            self._search_prev_yaw = curr_yaw
+            hold_z = float(np.clip((-scan_alt - curr_z) * self.kp, -2.0, 2.0))
+            v_des = np.array([0.0, 0.0, hold_z], dtype=float)
+            if self.search_swept >= 2 * math.pi and self.search_phase == 0 and                     self.search_altitude > self._search_base_alt + 5.0:
+                self.search_phase = 1
+                self.search_swept = 0.0
+                target_yaw = curr_yaw
+            elif self.search_swept >= 2 * math.pi:
+                self.search_exhausted = True
+                target_yaw = curr_yaw
+            else:
+                # Lead the absolute yaw setpoint so the vehicle keeps turning at ~search_yaw_rate.
+                target_yaw = curr_yaw + self.search_yaw_rate * 0.5
         else:
             # Forward search cruise when navigating without an acquired target lock;
             # Enforce geofence boundary limit to prevent endless runaway into deep space.

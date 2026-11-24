@@ -112,6 +112,10 @@ class CityNavOrchestrator:
         self._last_airsim_rgb: Optional[np.ndarray] = None
         self._last_airsim_depth: Optional[np.ndarray] = None
         self._last_airsim_seg: Optional[np.ndarray] = None
+        self._pending_orbit: Optional[Dict[str, Any]] = None   # orbit waiting for its target to be seen
+        # Visual search climbs above the local clutter first (rooftops / trees).
+        self.flight.search_altitude = {"city": 35.0, "neighborhood": 15.0}.get(self.config.env.name, 0.0)
+        self._search_reported: bool = False
         if not self.config.mock_airsim and _AIRSIM_AVAILABLE:
             for attempt in range(1, 4):
                 try:
@@ -363,6 +367,12 @@ class CityNavOrchestrator:
         if prior is not None:
             return np.asarray(prior["pos"], dtype=float)
 
+        # In the live simulator a landmark is only "known" once the camera has seen it.
+        # The prior coordinate tables below are guesses for the kinematic mock world, so
+        # using them live would fly the drone to a place it has never observed.
+        if not self.config.mock_airsim:
+            return None
+
         # Check dialogue manager registered landmark centers
         for lm_name, lm_pos in getattr(self.dialogue, "landmark_centers", {}).items():
             if lm_name in base_name.lower() or base_name.lower() in lm_name:
@@ -582,6 +592,25 @@ class CityNavOrchestrator:
             # Execute single step of continuous proportional flight control
             state = self.flight.step_control(depth_map)
 
+            # Arrived at a target that an orbit request was waiting for: start the orbit
+            # around the memory-averaged position of what the camera saw.
+            po = self._pending_orbit
+            if (po is not None and po.get("locked") and state.get("has_arrived", False)
+                    and self.flight_mode == "NAVIGATING"):
+                with self._state_lock:
+                    center = self.resolve_landmark_position(po["base_target"])
+                    self._pending_orbit = None
+                    if center is not None:
+                        self.flight.set_orbit_target(
+                            center_xyz=center, radius=po["radius"], altitude=po["altitude"],
+                            speed=po["speed"], facing=po["facing"], revolutions=po["revolutions"],
+                            direction=po["direction"], target_name=po["name"])
+                        self.flight_mode = "ORBIT"
+                        self.narrator.emit_event(
+                            "ORBIT_STARTED",
+                            f"Circling {po['base_target']} at {po['radius']:.1f}m radius, {po['altitude']:.1f}m altitude.")
+                        state = dict(state, has_arrived=False)
+
             # Check waypoint arrival or orbit / curve completion
             if state.get("has_arrived", False) and self.flight_mode in ("NAVIGATING", "ORBIT", "CURVE"):
                 with self._state_lock:
@@ -610,6 +639,22 @@ class CityNavOrchestrator:
                             "MISSION_COMPLETED",
                             "All subgoals successfully reached! Mission complete."
                         )
+
+            # A full 360-degree scan found nothing: stop searching and say so.
+            if (self.flight_mode == "NAVIGATING" and self.flight.target_position is None
+                    and getattr(self.flight, "search_exhausted", False) and not self._search_reported):
+                with self._state_lock:
+                    missing = self.active_target_name or "target"
+                    self._search_reported = True
+                    self._pending_orbit = None
+                    self.flight_mode = "HOVERING"
+                    self.flight.hover()
+                    self.narrator.emit_event(
+                        "TARGET_NOT_FOUND",
+                        f"Could not find '{missing}' after a full 360-degree scan. Holding position; "
+                        f"move closer or describe another landmark.",
+                        spoken_text=f"I could not find {missing}."
+                    )
 
             # Check obstacle avoidance trigger
             if state.get("obstacle_avoidance", False):
@@ -651,6 +696,14 @@ class CityNavOrchestrator:
                     base_target = self.dialogue.extract_base_landmark(self.active_target_name)
                     for det in detections:
                         if base_target.lower() in det["name"].lower() or det["name"].lower() in base_target.lower():
+                            if self._pending_orbit is not None:
+                                # A single sighting from far away is a poor orbit centre (depth error
+                                # grows with range). Fly in first; the orbit starts on arrival from the
+                                # position memory has averaged over the approach.
+                                self._pending_orbit["locked"] = True
+                                self.narrator.emit_event(
+                                    "TARGET_FOUND",
+                                    f"Found {det['name']} at {det['distance']:.0f}m. Approaching before orbiting.")
                             approach_pos, obs_alt = self._compute_approach_target(self.active_target_name, det["world_pos"])
                             self.flight.set_altitude(obs_alt)
                             self.flight.set_target(approach_pos)
@@ -697,6 +750,8 @@ class CityNavOrchestrator:
                     self.narrator.notify_interruption(intent, f"{reply} (Target: {target})")
 
                     with self._state_lock:
+                        self._pending_orbit = None
+                        self._search_reported = False
                         if intent in ("MULTI_SUBGOAL_MISSION", "PATROL_ROUTE") or (result.get("subgoals") and len(result.get("subgoals")) > 1):
                             subgoals = result.get("subgoals")
                             instruction = result.get("instruction") or result.get("raw_message")
@@ -756,6 +811,10 @@ class CityNavOrchestrator:
                                 self.flight.set_target(approach_pos)
                             else:
                                 self.flight.set_target(None)
+                                self.narrator.emit_event(
+                                    "TARGET_SEARCH",
+                                    f"'{base_target}' is not in memory yet. Scanning 360 degrees with the camera."
+                                )
                             self.flight_mode = "NAVIGATING"
 
                         elif intent == "RETURN_TO_PAST" and target:
@@ -814,11 +873,16 @@ class CityNavOrchestrator:
                                     result
                                 )
                             else:
+                                self._pending_orbit = {
+                                    "base_target": base_target, "radius": radius, "altitude": alt,
+                                    "speed": spd, "facing": facing, "revolutions": revs,
+                                    "direction": direction, "name": self.active_target_name,
+                                }
                                 self.flight.set_target(None)
                                 self.flight_mode = "NAVIGATING"
                                 self.narrator.emit_event(
                                     "TARGET_SEARCH",
-                                    f"Searching for '{base_target}' to initiate circular orbit..."
+                                    f"'{base_target}' is not in memory yet. Scanning 360 degrees before orbiting."
                                 )
 
                         elif intent == "WAYPOINT_PATH":

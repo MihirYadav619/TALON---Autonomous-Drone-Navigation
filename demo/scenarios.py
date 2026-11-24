@@ -103,3 +103,22 @@ R_NAV = [
      "until": ("arrived", 6.0), "min": 4, "timeout": 75, "hold_after": 3},
 ]
 SCENARIOS["r_nav"] = R_NAV
+
+# Search behaviour: targets that are not in memory must be looked for, not invented.
+R_SEARCH = [
+    {"do": "takeoff", "caption": "takeoff", "until": ("altitude_ge", 10.5), "timeout": 30, "hold_after": 2},
+    {"do": "chat", "text": "go to the red building", "caption": "unseen target",
+     "until": ("mode", ["HOVERING"]), "min": 3, "timeout": 40, "hold_after": 2},
+    {"do": "chat", "text": "go to the hospital", "caption": "probably absent",
+     "until": ("mode", ["HOVERING"]), "min": 3, "timeout": 40, "hold_after": 2},
+    {"do": "chat", "text": "circle the tower once at 30m radius and 45m altitude", "caption": "orbit (tower ~100 m: beyond 80 m depth range)",
+     "until": ("mode", ["HOVERING", "ORBIT"]), "min": 3, "timeout": 120, "hold_after": 1},
+]
+SCENARIOS["r_search"] = R_SEARCH
+
+R_SEARCH_NEAR = [
+    {"do": "takeoff", "caption": "takeoff", "until": ("altitude_ge", 10.5), "timeout": 30, "hold_after": 2},
+    {"do": "chat", "text": "circle the fountain once at 20m radius and 30m altitude", "caption": "orbit unseen, in range",
+     "until": ("revolutions_ge", 1.0), "min": 3, "timeout": 200, "hold_after": 1},
+]
+SCENARIOS["r_search_near"] = R_SEARCH_NEAR
