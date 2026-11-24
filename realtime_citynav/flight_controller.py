@@ -241,6 +241,7 @@ class RealtimeFlightController:
             self.orbit_completed = False
             self.trajectory_path = None
             self.target_position = None
+            self.hold_yaw = None
             self.last_avoidance_direction = None
             self.last_cmd_velocity = np.zeros(3, dtype=float)
 
@@ -258,6 +259,7 @@ class RealtimeFlightController:
             self.is_following_path = False
             # A finished orbit must not make every later target count as reached.
             self.orbit_completed = False
+            self.hold_yaw = None
             if world_xyz is not None:
                 self.target_position = np.asarray(world_xyz, dtype=float).flatten()
                 self.is_hovering = False
@@ -500,9 +502,9 @@ class RealtimeFlightController:
             v_des_z = float(np.clip(delta_z * self.kp, -1.5, 1.5))
             v_des = np.array([0.0, 0.0, v_des_z], dtype=float)
         elif self.is_hovering:
-            # Explicit hover mode: hold current position and altitude
+            # Explicit hover mode: hold current position and altitude (and a commanded heading)
             v_des_xy = np.zeros(2, dtype=float)
-            target_yaw = curr_yaw
+            target_yaw = curr_yaw if getattr(self, "hold_yaw", None) is None else self.hold_yaw
             target_z = -self.target_altitude
             delta_z = target_z - curr_z
             v_des_z = float(np.clip(delta_z * self.kp, -1.5, 1.5))

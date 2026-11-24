@@ -193,3 +193,19 @@ NH_LAND = [
      "caption": "Operator: \"go to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
 ]
 SCENARIOS["nh_land"] = NH_LAND
+
+NH_HOUSES = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Survey", "text": "survey the area",
+     "caption": "Operator: \"survey the area\" - the drone numbers every house it sees", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 4.0},
+    {"do": "chat", "section": "Face a heading", "text": "face 240 degrees",
+     "caption": "Operator: \"face 240 degrees\"", "until": None, "min": 10, "timeout": 10, "speedup": 2.0},
+    {"do": "chat", "section": "House by number", "text": "go and hover over the house marked with no. 3",
+     "caption": "Operator: \"hover over the house marked with no. 3\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Move by heading", "text": "move 25 m towards north west",
+     "caption": "Operator: \"move 25 m towards north west\"", "until": ("task_done",), "min": 3, "timeout": 60, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "House by number", "text": "land on house 1",
+     "caption": "Operator: \"land on house 1\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
+]
+SCENARIOS["nh_houses"] = NH_HOUSES

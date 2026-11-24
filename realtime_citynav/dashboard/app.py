@@ -303,6 +303,15 @@ def create_app(system_orchestrator=None):
             return jsonify({"status": "landing", "success": success})
         return jsonify({"status": "error", "message": "No orchestrator"}), 500
 
+    @app.route("/api/map.png")
+    def camera_map():
+        """Top-down roof / canopy map the camera has built (Neighborhood visual tasks)."""
+        tasks = getattr(app.orchestrator, "tasks", None) if app.orchestrator is not None else None
+        if tasks is None:
+            return jsonify({"status": "error", "message": "no visual task manager"}), 404
+        ok, buf = cv2.imencode(".png", tasks.map_image())
+        return Response(buf.tobytes(), mimetype="image/png")
+
     @app.route("/api/telemetry")
     def get_telemetry():
         if app.orchestrator is not None:

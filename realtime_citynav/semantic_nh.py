@@ -128,6 +128,20 @@ class SemanticNH:
         cy_, sy_ = math.cos(yaw), math.sin(yaw)
         return np.stack([px + xb * cy_ - yb * sy_, py + xb * sy_ + yb * cy_, pz + zb], axis=1)
 
+    def world_to_pixel(self, P: np.ndarray, pose) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Inverse of project(): world NED points (N x 3) -> pixel u, v and planar depth z."""
+        px, py, pz, yaw = pose[:4]
+        d = np.asarray(P, float) - np.array([px, py, pz])
+        cy_, sy_ = math.cos(yaw), math.sin(yaw)
+        xb = d[:, 0] * cy_ + d[:, 1] * sy_
+        yb = -d[:, 0] * sy_ + d[:, 1] * cy_
+        zb = d[:, 2]
+        ca, sa = math.cos(self.alpha), math.sin(self.alpha)
+        z = xb * ca + zb * sa
+        yc = -xb * sa + zb * ca
+        zs = np.where(z > 0.1, z, np.nan)
+        return self.cx + self.fx * yb / zs, self.cy + self.fy * yc / zs, z
+
     # -------------------------------------------------------------- masks
     def _class_mask(self, seg_bgr: np.ndarray, cid: int) -> np.ndarray:
         r, g, b = PALETTE_RGB[cid]
@@ -211,9 +225,100 @@ class SemanticNH:
                     "centroid_2d": [float(x + w / 2), float(y + h / 2)],
                     "world_pos": pos, "top_z": top_z, "distance": dist, "pixels": int(area),
                     "footprint_m": float(np.ptp(pts[:, 0]) + np.ptp(pts[:, 1])) / 2.0,
+                    "points": pts if name in ("house", "tree") else None,   # roof map / canopy map
                 })
         self.last_latency_ms = (time.perf_counter() - t0) * 1000.0
         return out
+
+    def draw_house_numbers(self, img: np.ndarray, houses: List[Dict[str, Any]], pose, depth: Optional[np.ndarray]) -> None:
+        """Paint each numbered house's number on its roof (projected roof centre), skipping
+        roofs hidden behind something nearer (depth check)."""
+        if not houses:
+            return
+        H, W = img.shape[:2]
+        P = np.array([[h["pos"][0], h["pos"][1], h["top_z"]] for h in houses])
+        us, vs, zs = self.world_to_pixel(P, pose)
+        order = np.argsort(-np.nan_to_num(zs, nan=-1))          # far first, near on top
+        for k in order:
+            u, v, z, h = us[k], vs[k], zs[k], houses[k]
+            if not np.isfinite(u) or z < 2 or z > self.max_depth or not (8 <= u < W - 8 and 8 <= v < H - 8):
+                continue
+            if depth is not None:
+                dh, dw = depth.shape[:2]
+                dz = float(depth[min(int(v * dh / H), dh - 1), min(int(u * dw / W), dw - 1)])
+                if np.isfinite(dz) and dz < z - 6.0:
+                    continue                                       # roof hidden by a tree / nearer house
+            r = int(np.clip(260.0 / max(z, 1.0), 9, 18))
+            target = h.get("target")
+            fill = (0, 220, 120) if target else (20, 20, 20)
+            ring = (0, 255, 160) if target else (0, 200, 255)
+            cv2.circle(img, (int(u), int(v)), r + 2, ring, 2, cv2.LINE_AA)
+            cv2.circle(img, (int(u), int(v)), r, fill, -1, cv2.LINE_AA)
+            txt = str(h["num"])
+            fs = r / 16.0
+            (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, fs, 2)
+            cv2.putText(img, txt, (int(u - tw / 2), int(v + th / 2)), cv2.FONT_HERSHEY_SIMPLEX, fs,
+                        (255, 255, 255), 2, cv2.LINE_AA)
+
+    @staticmethod
+    def draw_heading_tape(img: np.ndarray, yaw_rad: float, marks: Optional[List[Tuple[float, str, tuple]]] = None,
+                          span_deg: float = 120.0) -> None:
+        """Compass heading tape across the top of the frame (0 = N = sim +X, clockwise).
+        marks: (bearing_deg, text, bgr) drawn as small flags, e.g. house numbers and the target."""
+        H, W = img.shape[:2]
+        tw, th = int(W * 0.62), 30
+        x0, y0 = (W - tw) // 2, 4
+        roi = img[y0:y0 + th, x0:x0 + tw]
+        roi[:] = (roi * 0.35).astype(np.uint8)
+        hdg = math.degrees(yaw_rad) % 360
+        ppd = tw / span_deg
+        cards = {0: "N", 45: "NE", 90: "E", 135: "SE", 180: "S", 225: "SW", 270: "W", 315: "NW"}
+        start = int(math.floor((hdg - span_deg / 2) / 5.0) * 5)
+        for a in range(start, int(hdg + span_deg / 2) + 6, 5):
+            x = x0 + tw / 2 + (a - hdg) * ppd
+            if not (x0 + 2 <= x <= x0 + tw - 2):
+                continue
+            a360 = a % 360
+            xi = int(round(x))
+            if a360 % 15 == 0:
+                cv2.line(img, (xi, y0 + th - 9), (xi, y0 + th - 1), (230, 230, 230), 1)
+                lab = cards.get(a360, str(a360))
+                big = a360 in cards
+                fs = 0.42 if big else 0.34
+                col = (0, 215, 255) if a360 == 0 else (255, 255, 255)
+                (lw, _), _ = cv2.getTextSize(lab, cv2.FONT_HERSHEY_SIMPLEX, fs, 1 + big)
+                cv2.putText(img, lab, (xi - lw // 2, y0 + 13), cv2.FONT_HERSHEY_SIMPLEX, fs, col, 1 + big, cv2.LINE_AA)
+            else:
+                cv2.line(img, (xi, y0 + th - 5), (xi, y0 + th - 1), (170, 170, 170), 1)
+        placed = []
+        for b, text, col in marks or []:
+            dx = (b - hdg + 180) % 360 - 180
+            if abs(dx) > span_deg / 2:
+                if text != "T":
+                    continue                                       # only the target is pinned off-tape
+                xi = x0 + 6 if dx < 0 else x0 + tw - 6                # off-tape: pin to the edge
+            else:
+                xi = int(round(x0 + tw / 2 + dx * ppd))
+            (lw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.33, 1)
+            placed.append((xi, max(14, lw + 6), text, col, lw))
+        row_end = [-10 ** 9, -10 ** 9]                                 # two rows, so close bearings don't overlap
+        for xi, w, text, col, lw in sorted(placed, key=lambda m: m[0]):
+            row = 0 if xi - w // 2 > row_end[0] + 1 else (1 if xi - w // 2 > row_end[1] + 1 else -1)
+            if row < 0:
+                continue
+            row_end[row] = xi + w // 2
+            yt = y0 + th + 1 + row * 14
+            cv2.rectangle(img, (xi - w // 2, yt), (xi + w // 2, yt + 12), col, -1)
+            cv2.putText(img, text, (xi - lw // 2, yt + 10), cv2.FONT_HERSHEY_SIMPLEX, 0.33, (0, 0, 0), 1, cv2.LINE_AA)
+        # centre pointer + heading readout
+        cx = x0 + tw // 2
+        cv2.fillPoly(img, [np.array([[cx - 6, y0], [cx + 6, y0], [cx, y0 + 8]])], (0, 255, 255))
+        cv2.line(img, (cx, y0 + th - 10), (cx, y0 + th), (0, 255, 255), 2)
+        box = f"{hdg:03.0f}"
+        cv2.rectangle(img, (cx - 20, y0 + th + 30), (cx + 20, y0 + th + 46), (0, 0, 0), -1)
+        cv2.rectangle(img, (cx - 20, y0 + th + 30), (cx + 20, y0 + th + 46), (0, 255, 255), 1)
+        cv2.putText(img, box, (cx - 14, y0 + th + 43), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(img, (x0, y0), (x0 + tw, y0 + th), (120, 120, 120), 1)
 
     @staticmethod
     def annotate(frame_bgr: np.ndarray, dets: List[Dict[str, Any]], target_track: Optional[int] = None) -> np.ndarray:
@@ -223,6 +328,8 @@ class SemanticNH:
             active = target_track is not None and d.get("track_id") == target_track
             col = (0, 255, 128) if active else (255, 180, 0)
             cv2.rectangle(img, (x1, y1), (x2, y2), col, 3 if active else 1)
+            if d["name"] == "house" and not active:
+                continue                     # houses are marked by their roof number instead
             label = f"{d.get('label', d['name'])} {d['distance']:.0f}m"
             if active:
                 label = "TARGET " + label

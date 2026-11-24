@@ -709,6 +709,18 @@ class CityNavOrchestrator:
                 tgt_is_tree = bool(self.tasks.spec and self.tasks.spec.obj == "tree")
                 shown = [d for d in dets if d["name"] != "tree" or tgt_is_tree]
                 annotated = self.semantic.annotate(rgb, shown, target_track=self.tasks.target_id)
+                try:
+                    houses = self.tasks.house_overlay()
+                    self.semantic.draw_house_numbers(annotated, houses, pose, depth)
+                    marks = [(h["bearing"], str(h["num"]), (0, 220, 120) if h["target"] else (0, 200, 255))
+                             for h in sorted(houses, key=lambda h: h["dist"])[:12]]
+                    tb = self.tasks.telemetry().get("target_bearing")
+                    if tb is not None:
+                        marks.append((tb, "T", (0, 255, 0)))
+                    self.semantic.draw_heading_tape(annotated, pose[3], marks)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
                 with self._frame_lock:
                     self._latest_rgb, self._latest_depth = rgb, depth
                     self._latest_annotated, self._latest_detections = annotated, shown

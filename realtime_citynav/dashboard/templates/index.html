@@ -275,6 +275,17 @@
           <canvas id="audio-waveform" width="320" height="20" class="rounded bg-black/60 border border-cyan-900/60 w-full"></canvas>
         </div>
 
+        <!-- Heading tape: 0 = N = sim +X, clockwise. Click a heading to use it in a command. -->
+        <div class="pt-1">
+          <div class="flex items-center justify-between text-[10px] mono text-slate-400 pb-0.5">
+            <span>HEADING <span id="tape-hdg" class="text-yellow-300 font-bold">000° N</span></span>
+            <span id="tape-hint">click a heading to add it to the command</span>
+            <span>TARGET <span id="tape-tgt" class="text-emerald-400 font-bold">--</span></span>
+          </div>
+          <canvas id="heading-tape" width="640" height="64" title="Click a heading to use it in the command"
+                  class="w-full rounded bg-black/70 border border-slate-700 cursor-crosshair" style="height:64px"></canvas>
+        </div>
+
         <!-- Chat & Voice Input Form -->
         <div class="flex items-center space-x-2 pt-1">
           <input id="input-chat" type="text" placeholder="Type correction (e.g. 'no, go to the car') or use Voice..." 
@@ -415,8 +426,9 @@
         setInnerText("hud-y", tel.position[1].toFixed(1));
       }
       if (tel.yaw !== undefined) {
-        const deg = (tel.yaw * 180 / Math.PI).toFixed(0);
-        setInnerText("hud-yaw", deg + "°");
+        const deg = ((((tel.yaw * 180 / Math.PI) % 360) + 360) % 360).toFixed(0);
+        setInnerText("hud-yaw", deg + "° " + compassName(Number(deg)));
+        drawHeadingTape(tel.yaw, tel.task);
       }
       if (tel.active_target) {
         setInnerText("hud-target", tel.active_target.toUpperCase());
@@ -836,6 +848,82 @@
       }
     }
 
+    // ---------------------------------------------------------------- heading tape
+    const TAPE_SPAN = 180;           // degrees visible across the tape
+    let tapeHeading = 0;
+    function compassName(d) {
+      const n = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+      return n[Math.floor((((d % 360) + 360) % 360 + 11.25) / 22.5) % 16];
+    }
+    function drawHeadingTape(yawRad, task) {
+      const c = document.getElementById("heading-tape");
+      if (!c) return;
+      const ctx = c.getContext("2d"), W = c.width, H = c.height;
+      const hdg = (((yawRad * 180 / Math.PI) % 360) + 360) % 360;
+      tapeHeading = hdg;
+      const ppd = W / TAPE_SPAN, cx = W / 2;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = "rgba(0,0,0,0.75)"; ctx.fillRect(0, 0, W, H);
+      const cards = {0:"N",45:"NE",90:"E",135:"SE",180:"S",225:"SW",270:"W",315:"NW"};
+      ctx.textAlign = "center";
+      const start = Math.floor((hdg - TAPE_SPAN / 2) / 5) * 5;
+      for (let a = start; a <= hdg + TAPE_SPAN / 2 + 5; a += 5) {
+        const x = cx + (a - hdg) * ppd, a360 = ((a % 360) + 360) % 360;
+        if (x < 2 || x > W - 2) continue;
+        ctx.strokeStyle = a360 % 15 === 0 ? "#e5e7eb" : "#6b7280";
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, 30 - (a360 % 15 === 0 ? 10 : 5)); ctx.lineTo(x, 30); ctx.stroke();
+        if (a360 % 15 === 0) {
+          const card = cards[a360];
+          ctx.fillStyle = a360 === 0 ? "#facc15" : (card ? "#ffffff" : "#cbd5e1");
+          ctx.font = card ? "bold 15px ui-monospace,monospace" : "11px ui-monospace,monospace";
+          ctx.fillText(card || String(a360), x, 15);
+        }
+      }
+      // numbered houses and the target, as flags under the scale
+      const marks = [];
+      if (task && task.houses) for (const h of task.houses) marks.push({b: h.bearing, t: String(h.n), col: h.target ? "#34d399" : "#38bdf8", d: h.dist});
+      if (task && task.target_bearing !== null && task.target_bearing !== undefined) marks.push({b: task.target_bearing, t: "T", col: "#22c55e", pin: true});
+      ctx.font = "bold 11px ui-monospace,monospace";
+      const placed = [];
+      for (const m of marks) {
+        let dx = ((m.b - hdg + 540) % 360) - 180;
+        if (Math.abs(dx) > TAPE_SPAN / 2) { if (!m.pin) continue; dx = Math.sign(dx) * (TAPE_SPAN / 2 - 2); }
+        placed.push({...m, x: cx + dx * ppd, w: Math.max(16, ctx.measureText(m.t).width + 8)});
+      }
+      placed.sort((a, b) => a.x - b.x);
+      const rowEnd = [-1e9, -1e9];            // two rows of flags, so close bearings do not overlap
+      for (const m of placed) {
+        let row = m.x - m.w / 2 > rowEnd[0] + 2 ? 0 : (m.x - m.w / 2 > rowEnd[1] + 2 ? 1 : -1);
+        if (row < 0) continue;                 // a third overlapping flag is dropped
+        rowEnd[row] = m.x + m.w / 2;
+        const y = 34 + row * 15;
+        ctx.fillStyle = m.col; ctx.fillRect(m.x - m.w / 2, y, m.w, 14);
+        ctx.fillStyle = "#000"; ctx.fillText(m.t, m.x, y + 11);
+      }
+      // centre pointer and readout
+      ctx.fillStyle = "#facc15";
+      ctx.beginPath(); ctx.moveTo(cx - 7, 0); ctx.lineTo(cx + 7, 0); ctx.lineTo(cx, 9); ctx.fill();
+      ctx.fillRect(cx - 1, 30, 2, H - 30);
+      setInnerText("tape-hdg", String(Math.round(hdg) % 360).padStart(3, "0") + "° " + compassName(hdg));
+      const tb = task ? task.target_bearing : null;
+      setInnerText("tape-tgt", (tb === null || tb === undefined) ? "--" : Math.round(tb) + "° " + compassName(tb));
+    }
+    document.addEventListener("DOMContentLoaded", () => {
+      const c = document.getElementById("heading-tape");
+      if (!c) return;
+      c.addEventListener("click", (ev) => {
+        const r = c.getBoundingClientRect();
+        const x = (ev.clientX - r.left) * c.width / r.width;
+        let deg = Math.round((tapeHeading + (x - c.width / 2) / (c.width / TAPE_SPAN)) / 5) * 5;
+        deg = ((deg % 360) + 360) % 360;
+        const input = document.getElementById("input-chat");
+        const v = input.value.trim();
+        input.value = v ? `${v} at ${deg} degrees` : `move 20 m towards ${deg} degrees`;
+        input.focus();
+      });
+    });
+
     // Operator Chat Commands
     function sendChat() {
       const input = document.getElementById("input-chat");
@@ -942,13 +1030,15 @@
           ];
         } else if (env === 'neighborhood') {
           chips = [
-            { text: 'Orbit: Red Car', cmd: 'hover in circle around red car', color: 'text-cyan-400 font-bold' },
-            { text: 'Circle: House', cmd: 'circle twice around the house', color: 'text-cyan-300' },
-            { text: 'Target: Stop Sign', cmd: 'no, the stop sign', color: 'text-drone-cyan' },
-            { text: 'Return: White Car', cmd: 'go back to the white car', color: 'text-drone-emerald' },
-            { text: 'Explore: Suburb', cmd: 'explore neighborhood', color: 'text-purple-300 font-bold' },
-            { text: 'Query: Memory', cmd: 'what have you seen?', color: 'text-amber-300' },
-            { text: 'Hover', cmd: 'stop and hover', color: 'text-rose-400' }
+            { text: 'Survey: number houses', cmd: 'survey the area', color: 'text-purple-300 font-bold' },
+            { text: 'Hover: House 1', cmd: 'hover over house number 1', color: 'text-cyan-400 font-bold' },
+            { text: 'Go: Red Car', cmd: 'move to the red car', color: 'text-drone-emerald' },
+            { text: 'Hover: Pool', cmd: 'hover over the swimming pool', color: 'text-cyan-300' },
+            { text: 'Land: Left Roof', cmd: 'land on the nearest building towards the left', color: 'text-drone-cyan' },
+            { text: 'Face North', cmd: 'face north', color: 'text-yellow-300' },
+            { text: 'Turn Around', cmd: 'turn around', color: 'text-yellow-300' },
+            { text: 'Query', cmd: 'what do you see?', color: 'text-amber-300' },
+            { text: 'Stop', cmd: 'stop', color: 'text-rose-400' }
           ];
         } else {
           chips = [
