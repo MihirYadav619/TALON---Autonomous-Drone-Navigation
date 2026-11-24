@@ -394,6 +394,7 @@ class VisualTaskManager:
                 self._say("TARGET_SEARCH", f"Looking for a {self.spec.describe()} with the camera.")
             return False
         self.target_id = t.tid
+        self._target_colour = self.spec.colour or t.colour
         d = math.hypot(t.pos[0] - self.ref_pose[0], t.pos[1] - self.ref_pose[1])
         self._say("TARGET_FOUND", f"Found {self._name(t)} {d:.0f} m away "
                                   f"(object #{t.tid}, seen {t.n} times).")
@@ -427,7 +428,8 @@ class VisualTaskManager:
             if self.state == "APPROACH":
                 if self._stand_xy is None or force:
                     self._stand_xy = self._clear_standoff(t, stand, x, y)
-                self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -transit_alt]), force)
+                hold_hi = max(transit_alt, self._canopy_alt(self._stand_xy) + 3.0)
+                self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -hold_hi]), force)
                 if arrived:
                     self._set_state("FINAL")
                     low = self._safe_low_alt(self._stand_xy, over_alt, transit_alt)
@@ -470,6 +472,8 @@ class VisualTaskManager:
 
     def _name(self, t: Track) -> str:
         col = self.spec.colour if (self.spec and self.spec.colour) else t.colour
+        if t.tid == self.target_id and getattr(self, "_target_colour", None):
+            col = self._target_colour          # keep one name for the target all task long
         return f"{col + ' ' if col and t.cls in ('car', 'house') else ''}{t.cls}"
 
     def _clear_standoff(self, t: Track, stand: float, x: float, y: float) -> np.ndarray:
@@ -487,9 +491,18 @@ class VisualTaskManager:
                 best, best_key = p, key
         return best
 
+    def _canopy_alt(self, xy, radius: float = 8.0) -> float:
+        """Height of the tallest seen tree within `radius` of xy (0 if none)."""
+        tops = [-t.top_z for t in self.tracker.snapshot()
+                if t.cls == "tree" and math.hypot(t.pos[0] - xy[0], t.pos[1] - xy[1]) < radius]
+        return max(tops) if tops else 0.0
+
     def _safe_low_alt(self, xy, low: float, high: float) -> float:
-        """Descend to `low` only if no seen tree reaches that height within 5 m of xy."""
-        return low if tree_clearance(self.tracker.snapshot(), xy, low - 2.0) >= 5.0 else high
+        """Descend to `low` only if no seen tree reaches that height within 5 m of xy;
+        otherwise hold clear of the local canopy (3 m above its tallest tree)."""
+        if tree_clearance(self.tracker.snapshot(), xy, low - 2.0) >= 5.0:
+            return low
+        return max(high, self._canopy_alt(xy) + 3.0)
 
     def _finish(self, msg: str):
         self._set_state("DONE")
@@ -501,17 +514,47 @@ class VisualTaskManager:
         self._say("TASK_COMPLETE", msg)
 
     def _land(self, msg: str):
+        """Straight vertical descent at 0.6 m/s over the current point, commanded directly
+        (the cruise controller's obstacle field treats the roof as an obstacle and pushes
+        the drone away). Touchdown = descent stalls AND the airframe reports contact; then
+        the motors stop. AirSim's landAsync stops on eaves and still reports 'flying'."""
         self._set_state("LANDING")
+        fl = self.o.flight
+        x0, y0, _, _ = self._pose()
         with self.o._state_lock:
-            self.o.flight_mode = "LANDING"
+            fl.hover()
+            self.o.flight_mode = "LANDING"            # flight loop stands down
         self._say("TASK_PROGRESS", msg)
+        target_id = self.target_id
 
         def run():
-            ok = self.o.flight.land()
+            t0, hist, ok = time.time(), [], False
+            while time.time() - t0 < 60:
+                if self.state != "LANDING" or self.o.flight_mode != "LANDING":
+                    return                               # operator gave a new command
+                fl.descend_tick(x0, y0, 0.6)
+                time.sleep(0.1)
+                hist.append((time.time(), self._pose()[2]))
+                hist = [h for h in hist if h[0] > time.time() - 1.2]
+                if time.time() - t0 > 3 and len(hist) > 5 and hist[-1][1] - hist[0][1] < 0.05:
+                    if fl.in_contact(t0):                # resting on something, not just braking
+                        ok = True
+                        break
+                    hist = []
+            alt = -self._pose()[2]
             with self.o._state_lock:
-                self.o.flight_mode = "IDLE" if ok else "HOVERING"
+                if ok:
+                    fl.disarm_after_touchdown()
+                    self.o.flight_mode = "IDLE"
+                else:
+                    fl.hover()
+                    self.o.flight_mode = "HOVERING"
             self._set_state("DONE" if ok else "FAILED")
-            self._say("TASK_COMPLETE" if ok else "TASK_FAILED", "Landed." if ok else "Landing failed.")
+            t = self.tracker.get(target_id) if target_id else None
+            where = f"the {self._name(t)}" if t else "the ground"
+            self._say("TASK_COMPLETE" if ok else "TASK_FAILED",
+                      f"Landed on {where} (roof height {alt:.1f} m). Motors off." if ok
+                      else "Could not confirm touchdown; holding position.")
         threading.Thread(target=run, daemon=True).start()
 
     def describe_world(self) -> str:

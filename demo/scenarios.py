@@ -183,3 +183,13 @@ NH_FULL = [
      "caption": "Operator: \"land on the nearest building towards the left\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
 ]
 SCENARIOS["nh_full"] = NH_FULL
+
+NH_LAND = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Land on a building", "text": "land on the nearest building towards the left",
+     "caption": "Operator: \"land on the nearest building towards the left\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
+    {"do": "chat", "section": "Take off again", "text": "go to the red car",
+     "caption": "Operator: \"go to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+]
+SCENARIOS["nh_land"] = NH_LAND

@@ -140,8 +140,14 @@ class RealtimeFlightController:
         with self._lock:
             if not self.mock and self.client is not None:
                 try:
-                    self.client.takeoffAsync(vehicle_name=self.vehicle_name).join()
-                    self.client.moveToZAsync(-alt, 2.0, vehicle_name=self.vehicle_name).join()
+                    self.client.enableApiControl(True, vehicle_name=self.vehicle_name)
+                    self.client.armDisarm(True, vehicle_name=self.vehicle_name)   # disarmed after a roof landing
+                    z0 = self.client.getMultirotorState(vehicle_name=self.vehicle_name).kinematics_estimated.position.z_val
+                    self.client.takeoffAsync(timeout_sec=10, vehicle_name=self.vehicle_name).join()
+                    # from a rooftop, "take off to 8 m" must still mean climbing: at least 4 m up
+                    goal_z = min(-alt, z0 - 4.0)
+                    self.client.moveToZAsync(goal_z, 2.0, timeout_sec=20, vehicle_name=self.vehicle_name).join()
+                    self.target_altitude = max(self.target_altitude, -goal_z)
                     self.is_in_air = True
                     self.is_hovering = False
                     return True
@@ -166,6 +172,9 @@ class RealtimeFlightController:
                         state = self.client.getMultirotorState(vehicle_name=self.vehicle_name)
                         if state.landed_state == airsim.LandedState.Landed:
                             break
+                    else:
+                        print("[FlightController] landAsync did not report touchdown.")
+                        return False
                     self.is_in_air = False
                     self.is_hovering = True
                     return True
@@ -177,6 +186,50 @@ class RealtimeFlightController:
                 self.is_in_air = False
                 self.is_hovering = True
                 return True
+
+    def in_contact(self, since: float) -> bool:
+        """True if the airframe touched something after wall-clock `since`, or AirSim
+        itself reports the vehicle as landed."""
+        if self.mock or self.client is None:
+            return True
+        try:
+            with self._lock:
+                st = self.client.getMultirotorState(vehicle_name=self.vehicle_name)
+                ci = self.client.simGetCollisionInfo(vehicle_name=self.vehicle_name)
+            if st.landed_state == airsim.LandedState.Landed:
+                return True
+            return bool(ci.has_collided) and ci.time_stamp / 1e9 >= since - 1.0
+        except Exception as e:
+            print(f"[FlightController] contact check failed: {e}")
+            return False
+
+    def descend_tick(self, x0: float, y0: float, vz: float = 0.6, period: float = 0.1) -> None:
+        """One step of a straight vertical descent over (x0, y0), bypassing the cruise
+        controller and its obstacle field (a roof right below is the goal, not an obstacle)."""
+        with self._lock:
+            if self.mock or self.client is None:
+                self._sim_pos[2] = min(0.0, self._sim_pos[2] + vz * period)
+                return
+            try:
+                p = self.client.getMultirotorState(vehicle_name=self.vehicle_name).kinematics_estimated.position
+                vx = float(np.clip(0.8 * (x0 - p.x_val), -1.0, 1.0))
+                vy = float(np.clip(0.8 * (y0 - p.y_val), -1.0, 1.0))
+                self.client.moveByVelocityAsync(vx, vy, vz, 3 * period, vehicle_name=self.vehicle_name)
+            except Exception as e:
+                print(f"[FlightController] descend step failed: {e}")
+
+    def disarm_after_touchdown(self) -> None:
+        """Stop the motors once the vehicle is resting on a surface."""
+        with self._lock:
+            if not self.mock and self.client is not None:
+                try:
+                    self.client.moveByVelocityAsync(0, 0, 0, 0.1, vehicle_name=self.vehicle_name)
+                    self.client.armDisarm(False, vehicle_name=self.vehicle_name)
+                except Exception as e:
+                    print(f"[FlightController] Disarm failed: {e}")
+            self.is_in_air = False
+            self.is_hovering = True
+            self.target_position = None
 
     def hover(self) -> None:
         """Command vehicle to hold current position and zero horizontal velocity."""
@@ -609,6 +662,8 @@ class RealtimeFlightController:
             target_z = target[2] if abs(target[2]) > 0.5 else -self.target_altitude
             delta_z = target_z - curr_z
             v_des_z = float(np.clip(delta_z * self.kp, -self.max_speed, self.max_speed))
+            if not self.mock and getattr(self, "max_descent_speed", None):
+                v_des_z = min(v_des_z, self.max_descent_speed)      # NED: +z is down
 
             # 3D arrival check: must be within horizontal arrival radius AND vertical altitude margin
             z_arrival_margin = max(self.arrival_radius, 2.0)

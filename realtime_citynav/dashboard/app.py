@@ -282,6 +282,11 @@ def create_app(system_orchestrator=None):
     @app.route("/api/land", methods=["POST"])
     def land_command():
         """Trigger landing sequence."""
+        if app.orchestrator is not None and getattr(app.orchestrator, "tasks", None) is not None:
+            # Controlled descent with a real touchdown check (works on roofs too).
+            from realtime_citynav.visual_tasks import TaskSpec
+            app.orchestrator.tasks.start(TaskSpec(action="land_here", raw="land"))
+            return jsonify({"status": "landing", "success": True})
         if app.orchestrator is not None:
             # Enter LANDING first so the 20 Hz flight loop stops issuing velocity
             # commands, which would otherwise cancel AirSim's landAsync.

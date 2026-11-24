@@ -188,6 +188,10 @@ class SemanticNH:
                 pos = np.median(pts, axis=0)
                 if name == "house":
                     top_z = float(np.percentile(pts[:, 2], 10))     # roof ridge (NED: smaller z = higher)
+                    # place a house at its roof, not its visible facade: the highest 30 % of points
+                    roof = pts[pts[:, 2] <= np.percentile(pts[:, 2], 30)]
+                    if len(roof) >= 5:
+                        pos[:2] = np.median(roof[:, :2], axis=0)
                 elif name in ("swimming pool", "road", "driveway"):
                     # flat, at ground level. Depth passes through translucent pool water to
                     # the floor (or beyond), so never place it below the take-off ground plane.
