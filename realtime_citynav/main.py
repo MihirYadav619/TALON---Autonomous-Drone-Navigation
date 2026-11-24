@@ -1220,6 +1220,8 @@ class CityNavOrchestrator:
             "obstacle_avoidance": self.flight.last_avoidance_direction is not None,
             "avoidance_direction": self.flight.last_avoidance_direction,
             "fps": round(self.perception.last_fps, 1),
+            "control_hz": round(1.0 / max(getattr(self.flight, "cmd_period_ema", 0.05), 1e-3), 1),
+            "control_gap_max_ms": round(1000 * getattr(self.flight, "cmd_gap_max", 0.0)),
             "perception_latency_ms": round(self.perception.last_inference_latency_ms, 1),
             "projection_latency_ms": round(self.perception.last_projection_latency_ms, 2),
             "is_orbiting": orbit_telem["is_orbiting"],

@@ -259,6 +259,7 @@ class RealtimeFlightController:
             self.orbit_accumulated_angle = 0.0
             self.orbit_last_angle = math.atan2(curr_y - c[1], curr_x - c[0])
             self.orbit_completed = False
+            self._orbit_captured = False
 
             self.is_orbiting = True
             self.is_hovering = False
@@ -333,6 +334,10 @@ class RealtimeFlightController:
             # Fallback to internal simulation pose
             return float(self._sim_pos[0]), float(self._sim_pos[1]), float(self._sim_pos[2]), float(self._sim_yaw)
 
+    MAX_ACCEL_XY = 2.5    # m/s^2 commanded horizontal acceleration (~14 deg tilt)
+    HOVER_DECEL = 6.0     # m/s^2 allowed when an explicit hover / stop is in effect
+    MAX_ACCEL_Z = 2.0     # m/s^2
+
     def compute_obstacle_repulsion(self, depth_img: np.ndarray, drone_yaw: float) -> Tuple[np.ndarray, Optional[str]]:
         """Calculate reactive safety repulsion vector from depth map.
         
@@ -359,6 +364,10 @@ class RealtimeFlightController:
         close_mask = (roi > 0.2) & (roi < self.obstacle_dist_thresh)
         ratio = float(np.mean(close_mask))
 
+        # 0 at the trigger ratio, 1 when half the central view is blocked; used to
+        # scale braking smoothly instead of snapping forward speed to 10%.
+        self.last_obstacle_severity = float(np.clip(
+            (ratio - self.obstacle_critical_ratio) / max(0.5 - self.obstacle_critical_ratio, 1e-3), 0.0, 1.0))
         if ratio < self.obstacle_critical_ratio:
             return np.zeros(3, dtype=float), None
 
@@ -453,7 +462,12 @@ class RealtimeFlightController:
             theta_curr = math.atan2(dy, dx)
 
             # Check if drone is in transit approach phase (outside orbit corridor)
-            in_orbit_corridor = abs(r_curr - self.orbit_radius) <= 3.0
+            # Once captured, stay in orbit tracking: its radial P-term corrects small radius
+            # errors. Dropping back to the full-speed radial transit on every excursion
+            # beyond 3 m made the (acceleration-limited) vehicle bounce between modes.
+            if abs(r_curr - self.orbit_radius) <= 3.0:
+                self._orbit_captured = True
+            in_orbit_corridor = getattr(self, "_orbit_captured", False) or abs(r_curr - self.orbit_radius) <= 3.0
 
             if not in_orbit_corridor:
                 # Transit mode: drive straight towards nearest point on orbit perimeter at cruise speed
@@ -673,8 +687,14 @@ class RealtimeFlightController:
 
         # If obstacle is detected ahead, actively brake forward velocity
         if avoid_dir is not None:
-            v_des[0] *= 0.1
-            v_des[1] *= 0.1
+            if self.mock:
+                v_des[0] *= 0.1
+                v_des[1] *= 0.1
+            else:
+                # graded brake: 70% speed at first contact down to 10% when the view is blocked
+                k = 0.7 - 0.6 * getattr(self, "last_obstacle_severity", 1.0)
+                v_des[0] *= k
+                v_des[1] *= k
 
         # Fused velocity command
         v_cmd = v_des + v_rep
@@ -684,12 +704,34 @@ class RealtimeFlightController:
         if cmd_speed_xy > self.max_speed:
             v_cmd[:2] = (v_cmd[:2] / cmd_speed_xy) * self.max_speed
 
-        self.last_cmd_velocity = v_cmd
-
         # Dispatch command
         now = time.time()
-        dt = max(0.01, min(0.1, now - self._last_step_time))
+        raw_dt = now - self._last_step_time
+        dt = max(0.01, min(0.1, raw_dt))
         self._last_step_time = now
+
+        if not self.mock:
+            # Acceleration limit: the multirotor tilts in proportion to commanded
+            # acceleration, so step changes in velocity show up as pitch/roll kicks.
+            # An explicit hover may decelerate harder.
+            step = max(0.02, min(0.5, raw_dt))
+            a_xy = self.HOVER_DECEL if self.is_hovering else self.MAX_ACCEL_XY
+            prev = getattr(self, "_smoothed_cmd", None)
+            if prev is None:
+                prev = np.zeros(3, dtype=float)
+            dv = v_cmd - prev
+            dxy = float(np.linalg.norm(dv[:2]))
+            if dxy > a_xy * step:
+                dv[:2] *= (a_xy * step) / dxy
+            dv[2] = float(np.clip(dv[2], -self.MAX_ACCEL_Z * step, self.MAX_ACCEL_Z * step))
+            v_cmd = prev + dv
+            self._smoothed_cmd = v_cmd
+
+        self.last_cmd_velocity = v_cmd
+        # Measured command period (EMA) and worst gap, for telemetry / tuning.
+        if 0.0 < raw_dt < 2.0:
+            self.cmd_period_ema = 0.9 * getattr(self, "cmd_period_ema", raw_dt) + 0.1 * raw_dt
+            self.cmd_gap_max = max(getattr(self, "cmd_gap_max", 0.0) * 0.995, raw_dt)
 
         if not self.mock and self.client is not None and _AIRSIM_AVAILABLE:
             with self._lock:
@@ -700,7 +742,12 @@ class RealtimeFlightController:
                         float(v_cmd[0]),
                         float(v_cmd[1]),
                         float(v_cmd[2]),
-                        duration=0.1,
+                        # Hold each command for several loop periods. The loop runs at
+                        # ~9 Hz against AirSim (RPCs are serviced per game tick), so a 0.1 s
+                        # command expired before the next one arrived and simple_flight
+                        # braked to hover in between: a continuous forward/back pitch rock.
+                        # A newer command replaces the old one, so a long hold is safe.
+                        duration=float(np.clip(3.0 * getattr(self, "cmd_period_ema", 0.1), 0.3, 1.0)),
                         drivetrain=airsim.DrivetrainType.MaxDegreeOfFreedom,
                         yaw_mode=yaw_mode,
                         vehicle_name=self.vehicle_name
