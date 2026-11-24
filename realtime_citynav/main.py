@@ -169,6 +169,15 @@ class CityNavOrchestrator:
         self.semantic = SemanticNH(self.config.airsim.image_width, self.config.airsim.image_height,
                                    self.config.airsim.fov_degrees, self.CAMERA_PITCH_DEG)
         self.tasks = VisualTaskManager(self)
+        # LLM command understanding (language -> plan only; the camera still finds everything)
+        self.llm_cmd = None
+        if not self.config.mock_gemini and self.config.cognitive.api_key:
+            try:
+                from realtime_citynav.llm_command import LLMCommandParser
+                self.llm_cmd = LLMCommandParser(self.config.cognitive.api_key, self.config.cognitive.model_name)
+                print(f"[Orchestrator] Commands understood by {self.config.cognitive.model_name} (rule parser as fallback).")
+            except Exception as e:
+                print(f"[Orchestrator] LLM command parser disabled ({e}); rule parser only.")
         # zoom gimbal that reads the house-number tags painted on roofs
         try:
             from realtime_citynav.roof_numbers import RoofReader
@@ -191,6 +200,16 @@ class CityNavOrchestrator:
             print(f"[Orchestrator] Display stream disabled ({e}); feed follows perception rate.")
             self._display_active = False
         print(f"[Orchestrator] Visual tasks enabled ({n} semantic class patterns, camera pitch {self.CAMERA_PITCH_DEG:.0f} deg).")
+
+    def _command_context(self) -> str:
+        """Short state summary given to the LLM with each command (no coordinates of objects)."""
+        x, y, z, yaw = self.flight.get_pose()
+        t = self.tasks
+        read = sorted({h.num for h in t.houses.tracks() if h.num is not None})
+        task = f"{t.spec.action} {t.spec.describe()} ({t.state})" if t.spec else "none"
+        return (f"{'flying' if self.flight.is_in_air else 'on the ground'}, altitude {-z:.0f} m, "
+                f"heading {math.degrees(yaw) % 360:.0f} deg; current task: {task}; "
+                f"house numbers read so far: {read or 'none'}")
 
     def _compose_overlay(self, rgb, pose, depth, shown):
         """Detection boxes, numbered roofs and the heading tape on top of a camera frame."""
@@ -863,10 +882,25 @@ class CityNavOrchestrator:
                 except Exception:
                     msg = None
                 if msg is not None:
-                    spec = parse_command(msg)
-                    if spec is not None:
+                    rule = parse_command(msg)
+                    steps, reply, src = None, "", "rules"
+                    # safety words act at once, without waiting for the LLM
+                    if self.llm_cmd is not None and not (rule is not None and rule.action == "stop"):
+                        r = self.llm_cmd.parse(msg, self._command_context())
+                        if r is not None:
+                            steps, reply = r
+                            src = "Gemini"
+                        else:
+                            print(f"[Orchestrator] LLM parse failed ({self.llm_cmd.last_error}); using rules.")
+                    if steps is None:
+                        from realtime_citynav.visual_tasks import parse_plan
+                        steps = parse_plan(msg) or None
+                    if steps is not None and (steps or reply):
                         try:
-                            self.tasks.start(spec)
+                            if steps:
+                                self.tasks.run_plan(steps, reply if src == "Gemini" else "", src)
+                            else:
+                                self.narrator.emit_event("QUERY_REPLY", reply)
                         except Exception as e:
                             import traceback
                             traceback.print_exc()

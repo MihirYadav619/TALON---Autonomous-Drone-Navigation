@@ -22,8 +22,10 @@ import numpy as np
 
 # ------------------------------------------------------------------ vocabulary
 OBJECT_SYNONYMS: Dict[str, List[str]] = {
-    "car": ["car", "cars", "vehicle", "sedan", "suv", "truck", "van", "auto"],
-    "house": ["house", "houses", "building", "buildings", "home", "roof", "rooftop", "bungalow", "villa"],
+    "car": ["car", "cars", "vehicle", "sedan", "suv", "truck", "van", "auto", "gaadi", "gadi", "gaari", "gaadiyan", "gaadiyon",
+            "gadiyan"],
+    "house": ["house", "houses", "building", "buildings", "roof", "rooftop", "bungalow", "villa",
+              "ghar", "makaan", "makan"],
     "swimming pool": ["swimming pool", "pool", "swimming pole", "swiming pool", "swimming"],
     "tree": ["tree", "trees"],
     "bench": ["bench", "benches"],
@@ -33,7 +35,8 @@ OBJECT_SYNONYMS: Dict[str, List[str]] = {
     "rock": ["rock", "rocks", "boulder"],
 }
 # Things an operator might ask for that this camera has no class for (honest refusal).
-UNSUPPORTED = ["pothole", "potholes", "crack", "person", "people", "dog", "cat", "bicycle", "bike", "mailbox"]
+UNSUPPORTED = ["pothole", "potholes", "crack", "person", "people", "man", "woman", "dog", "cat", "bicycle", "bike",
+               "mailbox", "moon"]
 COLOURS = {"red": "red", "blue": "blue", "white": "white", "black": "black", "grey": "grey", "gray": "grey",
            "silver": "grey", "green": "green", "yellow": "yellow", "orange": "orange", "brown": "brown",
            "purple": "purple", "cyan": "cyan"}
@@ -55,10 +58,11 @@ NUMBER_WORDS = {w: i for i, w in enumerate(
 
 ACTIONS = [  # (regex, action) - first match wins; order matters
     (r"\b(emergency|halt|abort|freeze)\b|^\s*(stop|hold)( now)?[.!]*\s*$|\bstop (here|now|moving)\b|\bhold position\b", "stop"),
-    (r"\bland (on|at|over|onto|on top of)\b", "land_on"),
-    (r"\b(hover|stay|hold) (over|above|on top of)\b", "hover_over"),
-    (r"\b(fly|pass|go|move) (over|above|across)\b", "fly_over"),
-    (r"\b(circle|orbit|go around|fly around|revolve around)\b", "orbit"),
+    (r"\bland (next to|near|beside|by|close to)\b|\bke paas land\b", "land_near"),
+    (r"\b(park|touch down|settle) on\b|\bland (on|at|over|onto|on top of)\b|\bke upar land\b|\bpar land\b", "land_on"),
+    (r"\b(hover|stay|hold) (over|above|on top of)\b|\bke upar hover\b|\bpar hover\b", "hover_over"),
+    (r"\b(fly|pass|go|move) (over|above|across)\b|\bupar se\b", "fly_over"),
+    (r"\b(circle|orbit|go around|fly around|revolve around|chakkar)\b", "orbit"),
     (r"\b(go|move|fly|navigate|head|proceed|approach|travel)\b.*\b(to|towards|toward|near)\b|\bapproach\b", "goto"),
     (r"^\s*land\b|\bland (now|here|the drone)\b", "land_here"),
     (r"\b(survey|map the|number the|scan the (area|neighbou?rhood|houses))\b", "survey"),
@@ -81,6 +85,18 @@ class TaskSpec:
     number: Optional[int] = None      # "house number 5": the label painted on that roof
     bearing: Optional[float] = None   # compass heading in degrees (0 = N, clockwise); for "turn": relative
     distance: Optional[float] = None  # metres, for heading moves
+    ordinal: Optional[int] = None     # 2 = "the second (nearest) one"
+    attribute: Optional[str] = None   # biggest | smallest | tallest
+    near_obj: Optional[str] = None    # "the car next to the pool": near_obj = swimming pool
+    near_colour: Optional[str] = None
+    near_number: Optional[int] = None   # anchor is house #N
+    direction: Optional[str] = None   # relative_move: forward | back | left | right
+    radius: Optional[float] = None    # orbit radius (m)
+    revolutions: Optional[float] = None
+    speed: Optional[float] = None     # m/s
+    speed_change: Optional[str] = None  # up | down
+    query: Optional[str] = None       # describe | count | exists | where | altitude | heading | distance | front | houses | house_number | status
+    exclude: List[int] = field(default_factory=list)   # track ids ruled out ("no, the other one")
     raw: str = ""
 
     def describe(self) -> str:
@@ -93,8 +109,16 @@ class TaskSpec:
             if self.bearing is not None:
                 s += f" at {self.bearing:.0f}°"
             return s
-        parts = [self.rank if self.rank != "nearest" or self.side else "", self.colour or "", self.obj or ""]
+        if self.action == "relative_move":
+            return f"{self.distance:.0f} m {self.direction}"
+        if self.action in ("return_home", "look_around", "speed", "cancel", "retarget", "query"):
+            return self.action.replace("_", " ")
+        ordw = {2: "second", 3: "third", 4: "fourth", 5: "fifth"}.get(self.ordinal or 0, "")
+        parts = [ordw or (self.rank if self.rank != "nearest" or self.side else ""), self.attribute or "",
+                 self.colour or "", self.obj or ""]
         s = " ".join(p for p in parts if p)
+        if self.near_obj:
+            s += f" near the {(self.near_colour + ' ') if self.near_colour else ''}{self.near_obj}"
         if self.bearing is not None:
             s += f" towards {self.bearing:.0f}° ({compass_name(self.bearing)})"
         if self.side:
@@ -150,8 +174,8 @@ def _find_bearing(t: str) -> Optional[float]:
 def _find_number(t: str) -> Optional[int]:
     """'house 5', 'house no. 5', 'house number five', 'house marked with no 5', 'number 5 house'."""
     num = r"(\d{1,3}|" + "|".join(NUMBER_WORDS) + r")"
-    unit = r"(?!\s*(?:m|metre|metres|meter|meters|deg|degs|degree|degrees)\b)"
-    pats = [rf"\b(?:house|building|home|roof)\s+(?:marked\s+)?(?:with\s+)?(?:(?:the\s+)?(?:no|number|num)\.?\s*)?{num}\b{unit}",
+    unit = r"(?!\s*(?:m|metre|metres|meter|meters|deg|degs|degree|degrees|times|laps|rounds|chakkar)\b)"
+    pats = [rf"\b(?:house|building|home|roof|ghar|makaan)\s+(?:marked\s+)?(?:with\s+)?(?:(?:the\s+)?(?:no|number|num)\.?\s*)?{num}\b{unit}",
             rf"\b(?:no|number|num)\.?\s*{num}\s+(?:house|building|home|roof)\b",
             rf"\b(?:marked|labelled|labeled|numbered)\s+(?:with\s+)?(?:(?:the\s+)?(?:no|number|num)\.?\s*)?{num}\b{unit}"]
     for p in pats:
@@ -162,8 +186,159 @@ def _find_number(t: str) -> Optional[int]:
     return None
 
 
+QUESTION = re.compile(r"^\s*(what|where|how|which|is|are|do you|did you|have you|tell me|kya|kitne|kitni|kahan|kaun)\b")
+ORDINALS = {"second": 2, "2nd": 2, "doosra": 2, "dusra": 2, "doosri": 2, "third": 3, "3rd": 3, "teesra": 3,
+            "fourth": 4, "4th": 4}
+DIRS = [(r"forward|forwards|ahead|aage|aagey|straight", "forward"), (r"back|backward|backwards|peeche|piche", "back"),
+        (r"left|baayen|baayein|bayen|baaye|left side", "left"), (r"right|daayen|daayein|dayen|daaye", "right")]
+
+
+def _objects_in(t: str) -> List[tuple]:
+    """(position, class) of every object word in the text, in order."""
+    found = []
+    for canon, syns in OBJECT_SYNONYMS.items():
+        for sy in sorted(syns, key=len, reverse=True):
+            for m in re.finditer(rf"\b{re.escape(sy)}\b", t):
+                if not any(a <= m.start() < b for a, b, _ in found):
+                    found.append((m.start(), m.end(), canon))
+    return [(a, c) for a, b, c in sorted(found)]
+
+
+def _special(t: str) -> Optional[TaskSpec]:
+    """Intents the object-task grammar below does not cover."""
+    objs = _objects_in(t)
+    has_obj = bool(objs) or bool(re.search(r"\bhouse\s*\d", t))
+    # questions first ("how far is the pool?" is not a command to go there)
+    polite = re.match(r"^\s*(can|could|would|will) you\b", t) or re.match(r"^\s*please\b", t)
+    if QUESTION.match(t) or (t.strip().endswith("?") and not polite):
+        q = TaskSpec(action="query", raw=t.strip())
+        if re.search(r"\bhow many|kitne|kitni|count\b", t):
+            q.query = "count"
+        elif re.search(r"\bwhere are you|where am i|kahan ho|your (position|location)\b", t):
+            q.query = "where"
+        elif re.search(r"\b(altitude|how high|height|kitni oonch)", t):
+            q.query = "altitude"
+        elif re.search(r"\b(facing|heading|which way|direction)\b", t):
+            q.query = "heading"
+        elif re.search(r"\b(what|which) number is the house|\bnumber of (the|that|this) house|house number|which house is (this|that)|ghar ka number", t) \
+                and not re.search(r"\bnumbers\b.*\bread|\bread\b", t):
+            q.query = "house_number"
+            q.side = next((sd for w, sd in (("left", "left"), ("right", "right"), ("behind", "behind"))
+                           if re.search(rf"\b{w}\b", t)), "front")
+        elif re.search(r"\b(house numbers|which houses|houses have you|read so far|numbers have you)\b", t):
+            q.query = "houses"
+        elif re.search(r"\bhow far|distance|kitna door|kitni door|\bwhere is\b", t):
+            q.query = "distance"
+        elif re.search(r"\b(in front of you|ahead of you|saamne)\b", t):
+            q.query = "front"
+        elif re.search(r"\b(is there|are there|any|do you see a|can you see a)\b", t) and has_obj:
+            q.query = "exists"
+        elif re.search(r"\b(status|what are you doing)\b", t):
+            q.query = "status"
+        if objs:
+            q.obj = objs[0][1]
+        for w, c in COLOURS.items():
+            if re.search(rf"\b{w}\b", t):
+                q.colour = c
+                break
+        if q.query != "house_number":
+            q.number = _find_number(t)
+            if q.number is not None:
+                q.obj = "house"
+        return q
+    if re.search(r"\b(photo|picture|snapshot|pic|tasveer|photo lo)\b", t):
+        return TaskSpec(action="photo", raw=t.strip())
+    m = re.search(r"\b(?:yaw|rotate|point|heading)\s+(?:to\s+)?(\d{1,3})\b", t)
+    if m and not re.search(r"\b(move|go|fly)\b", t):
+        return TaskSpec(action="face", bearing=float(m.group(1)) % 360, raw=t.strip())
+    if re.search(r"\b(spin around|spin|rotate 360|turn 360)\b", t) and not has_obj:
+        return TaskSpec(action="look_around", raw=t.strip())
+    if re.search(r"\b(cancel|never ?mind|forget it|abort the task)\b", t):
+        return TaskSpec(action="cancel", raw=t.strip())
+    if re.search(r"\b(the other one|other one|not that one|doosra wala|dusra wala|doosri wali)\b", t):
+        return TaskSpec(action="retarget", raw=t.strip())
+    if re.search(r"\b(into|crash|collide|ram into|smash)\b", t):
+        return TaskSpec(action="goto", unsupported="flying into or crashing into something", raw=t.strip())
+    if re.search(r"\b(hover here|ruk jao|ruko|ruk ja|thamo|freeze|hold on|wait here|stay here)\b", t):
+        return TaskSpec(action="stop", raw=t.strip())
+    if not has_obj and re.search(r"\b(come back|go back home|back home|return|wapas|vapas|rtl|home)\b", t):
+        return TaskSpec(action="return_home", raw=t.strip())
+    m = re.search(r"\bspeed (?:to |of )?(\d+(?:\.\d+)?)", t)
+    if m or re.search(r"\b(faster|speed up|slow down|slower|tez|dheere|dhire)\b", t):
+        sp = TaskSpec(action="speed", raw=t.strip())
+        if m:
+            sp.speed = float(m.group(1))
+        else:
+            sp.speed_change = "down" if re.search(r"\b(slow|slower|dheere|dhire)\b", t) else "up"
+        return sp
+    if not has_obj and re.search(r"\b(look around|360|scan around|all around|chaaro taraf|charo taraf)\b", t):
+        return TaskSpec(action="look_around", raw=t.strip())
+    if re.search(r"\b(launch|take ?off|lift ?off|get airborne|udaan bharo|uddo)\b", t) and not re.search(r"\d", t) \
+            and not re.search(r"\b(where you|from where)\b", t):
+        return TaskSpec(action="takeoff", raw=t.strip())
+    # Hinglish turns: "baayein mudo", "peeche mudo"
+    if re.search(r"\b(mudo|mudna|ghumo|ghoomo|turn)\b", t) and not has_obj:
+        m = re.search(r"(\d{1,3})", t)
+        deg = float(m.group(1)) if m else 90.0
+        if re.search(r"\b(peeche|piche|around|u turn)\b", t):
+            return TaskSpec(action="turn", bearing=180.0, raw=t.strip())
+        if re.search(r"\b(baayen|baayein|bayen|baaye|left)\b", t):
+            return TaskSpec(action="turn", bearing=-deg, raw=t.strip())
+        if re.search(r"\b(daayen|daayein|dayen|daaye|right)\b", t):
+            return TaskSpec(action="turn", bearing=deg, raw=t.strip())
+    # relative moves: "move forward 20 m", "go left 10", "aage 20 meter jao", "strafe right 8 m"
+    if not has_obj and not re.search(r"\b(turn|face|degrees?|deg)\b", t) and \
+            re.search(r"\b(move|go|fly|strafe|shift|jao|chalo|udo|head|proceed|travel|drift|slide)\b", t):
+        for pat, d in DIRS:
+            if re.search(rf"\b({pat})\b", t):
+                m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)?\b", t)
+                return TaskSpec(action="relative_move", direction=d, distance=float(m.group(1)) if m else 10.0,
+                                raw=t.strip())
+    return None
+
+
+def parse_plan(text: str) -> List[TaskSpec]:
+    """A command may hold several steps: 'take off, go to the red car, then land'."""
+    t = " " + text.lower().strip() + " "
+    # "visit houses 1, 2 and 3"
+    m = re.search(r"\b(?:visit|go to|fly to|check)\s+(?:the\s+)?houses?\s+((?:\d+\s*(?:,|and|aur|&|then)?\s*){2,})", t)
+    if m:
+        nums = [int(n) for n in re.findall(r"\d+", m.group(1))]
+        return [TaskSpec(action="goto", obj="house", number=n, raw=text) for n in nums]
+    parts = [p for p in re.split(r",\s*(?:and\s+)?then\b|\band then\b|\bthen\b|\baur phir\b|\bphir\b|,", t) if p.strip()]
+    steps: List[TaskSpec] = []
+    for p in parts:
+        sub = [q for q in re.split(r"\band\b|\baur\b", p) if q.strip()]
+        specs = [parse_command(q) for q in sub]
+        if len(sub) > 1 and all(specs):
+            steps += specs
+        else:
+            sp = parse_command(p)
+            if sp is not None:
+                steps.append(sp)
+    kept = []
+    for sp in steps:
+        if sp.action == "altitude" and sp.altitude is None and len(steps) > 1:
+            continue                     # "descend and land ...": the landing does the descending
+        if kept and kept[-1].action in ("survey", "look_around") and (
+                sp.action == "query" or (sp.action == "goto" and sp.obj == "house" and sp.number is None
+                                         and not sp.colour and not sp.side)):
+            continue                     # the sweep already reports what it saw / read
+        kept.append(sp)
+    steps = kept
+    # "take off and go 40 above": after a take-off, "up N" means N metres above the ground
+    for a, b in zip(steps, steps[1:]):
+        if a.action == "takeoff" and b.action == "altitude" and b.distance is not None and b.distance > 0:
+            b.distance = None
+    return steps
+
+
 def parse_command(text: str) -> Optional[TaskSpec]:
     t = " " + text.lower().strip() + " "
+    sp = _special(re.sub(r"[^\w\s.!?]", " ", t))
+    if sp is not None:
+        sp.raw = text
+        return sp
     t = t.replace("°", " degrees ").replace("#", " number ")
     t = re.sub(r"(\d)(m|metres?|meters?|deg|degrees?)\b", r"\1 \2", t)   # "40m" -> "40 m"
     t = re.sub(r"[^\w\s.!]", " ", t)
@@ -200,10 +375,11 @@ def parse_command(text: str) -> Optional[TaskSpec]:
             break
     if action is None and (obj or unsupported):
         action = "goto"                      # "the red car", "red car please"
-    if action is None:
+    if action is None and not (re.search(r"\b(up|upar|neeche|niche|down|higher|lower|above)\b", t)
+                               and re.search(r"\d", t)):
         return None
     # "go 40 above", "launch and go 40 up", "go above 30 m": a height, not an object
-    alt_word = re.search(r"\b(up|above|high|higher|lower|down|altitude|height|climb|ascend|descend|launch|take ?off|airborne)\b", t)
+    alt_word = re.search(r"\b(up|above|high|higher|lower|down|altitude|height|climb|ascend|descend|launch|take ?off|airborne|upar|neeche|niche)\b", t)
     bare = re.search(r"\b(\d{1,3}(?:\.\d+)?)\b(?!\s*(?:deg|degs|degree|degrees)\b)", t)
     if not alt_word and re.search(r"\b(go|fly|move|climb)\b.*\b\d+(?:\.\d+)?\s*(m|metre|metres|meter|meters)\b", t):
         alt_word = True                     # "go to 40 m"
@@ -215,10 +391,11 @@ def parse_command(text: str) -> Optional[TaskSpec]:
         m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t) or bare
         if m:
             spec.altitude = float(m.group(1))
-            if re.search(r"\b(by|more|higher|further)\b", t) and not re.search(r"\bto\b", t):
-                spec.distance = spec.altitude       # relative change ("up by 10", "10 m higher")
-        if re.search(r"\b(lower|down|descend)\b", t) and spec.distance is not None:
-            spec.distance = -spec.distance
+            if re.search(r"\b(by|more|higher|lower|further|upar|neeche|niche|up|down)\b", t) and \
+                    not re.search(r"\b(to|at|of)\b", t):
+                spec.distance = spec.altitude       # relative change ("up by 10", "10 m higher", "20 meter upar")
+        if re.search(r"\b(lower|down|descend|neeche|niche)\b", t) and spec.distance is not None:
+            spec.distance = -abs(spec.distance)
         return spec
     if action == "survey":
         m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t)
@@ -238,8 +415,34 @@ def parse_command(text: str) -> Optional[TaskSpec]:
         spec.side = "behind"
     if re.search(r"\b(farthest|furthest)\b", t):
         spec.rank = "farthest"
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t)
+    for w, n in ORDINALS.items():
+        if re.search(rf"\b{w}\b", t):
+            spec.ordinal = n
+    if re.search(r"\b(biggest|largest|bada|sabse bada)\b", t):
+        spec.attribute = "biggest"
+    elif re.search(r"\b(smallest|chhota|sabse chhota)\b", t):
+        spec.attribute = "smallest"
+    elif re.search(r"\b(tallest|highest|ooncha|sabse ooncha)\b", t):
+        spec.attribute = "tallest"
+    objs = _objects_in(t)
+    rel = re.search(r"\b(next to|near|nearest to|beside|by the|close to|closest to|ke paas)\b", t)
+    if rel and spec.number is not None and spec.obj not in (None, "house"):
+        spec.near_obj, spec.near_number, spec.number = "house", spec.number, None
+    elif rel and len(objs) >= 2 and spec.action != "land_near":
+        before = [c for a, c in objs if a < rel.start()]
+        after = [c for a, c in objs if a > rel.start()]
+        if rel.group(1) == "ke paas":            # "pool ke paas wali car": anchor before, target after
+            spec.obj, spec.near_obj = (after or [spec.obj])[0], (before or [None])[-1]
+        elif before and after:
+            spec.obj, spec.near_obj = before[0], after[0]
+    m = re.search(r"\b(twice|two times|thrice|three times|(\d)\s*(?:times|laps|rounds|chakkar))\b", t)
+    if m and spec.action == "orbit":
+        spec.revolutions = {"twice": 2, "two times": 2, "thrice": 3, "three times": 3}.get(m.group(1)) or float(m.group(2))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:m|metre|metres|meter|meters)?\s*radius|radius (?:of )?(\d+(?:\.\d+)?)", t)
     if m:
+        spec.radius = float(m.group(1) or m.group(2))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t)
+    if m and spec.radius is None:
         spec.altitude = float(m.group(1))
     if action in ("goto", "hover_over", "land_on", "fly_over", "orbit") and not (obj or unsupported):
         return None                           # e.g. "go to 20 m": not a visual task
@@ -521,10 +724,17 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
     command was given (so 'left' means the operator's left at that moment)."""
     x0, y0, _, yaw0 = ref_pose
     if spec.number is not None:
-        return next((t for t in tracks if getattr(t, "num", None) == spec.number), None)
+        return next((t for t in tracks if getattr(t, "num", None) == spec.number and t.tid not in spec.exclude), None)
+    anchors = []
+    if spec.near_obj:
+        anchors = [a for a in tracks if a.cls == spec.near_obj and
+                   (not spec.near_colour or a.colour in COLOUR_FAMILY.get(spec.near_colour, {spec.near_colour})) and
+                   (spec.near_number is None or getattr(a, "num", None) == spec.near_number)]
+        if not anchors:
+            return None
     cands = []
     for t in tracks:
-        if t.cls != spec.obj:
+        if t.cls != spec.obj or t.tid in spec.exclude:
             continue
         if spec.bearing is not None:
             b = math.degrees(math.atan2(t.pos[1] - y0, t.pos[0] - x0)) % 360
@@ -553,6 +763,17 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
         if spec.bearing is not None:
             b = math.degrees(math.atan2(dy, dx)) % 360
             key = abs((b - spec.bearing + 180) % 360 - 180) * 0.3 + dist
+        if anchors:                      # "the car next to the pool": closeness to the anchor decides
+            da = min(math.hypot(t.pos[0] - a.pos[0], t.pos[1] - a.pos[1]) for a in anchors if a is not t)
+            if da > 25.0:
+                continue
+            key = da
+        if spec.attribute == "biggest":
+            key = -(t.footprint or 0.0)
+        elif spec.attribute == "smallest":
+            key = (t.footprint or 0.0)
+        elif spec.attribute == "tallest":
+            key = t.top_z                    # NED: more negative = taller
         if spec.action == "land_on" and canopy is not None and canopy.height_near(t.pos, 5.0) > -t.top_z - 1.0:
             exact += 2          # a tree overhangs this roof: only land there if nothing else fits
         elif spec.action == "land_on" and canopy is None and tree_clearance(tracks, t.pos, -t.top_z - 3.0) < 7.0:
@@ -563,6 +784,10 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
     if not cands:
         return None
     cands.sort(key=lambda c: (c[0], c[1]))
+    k = max(1, spec.ordinal or 1) - 1
+    if spec.ordinal and spec.ordinal > 1:            # "the second car": ordinal among equal-quality matches
+        same = [c for c in cands if c[0] == cands[0][0]]
+        return same[k][2] if k < len(same) else None
     return cands[0][2]
 
 
@@ -584,6 +809,8 @@ class VisualTaskManager:
         self.spec: Optional[TaskSpec] = None
         self.state = "IDLE"            # IDLE SEARCH APPROACH OVERHEAD DESCEND LANDING DONE FAILED
         self.target_id: Optional[int] = None
+        self.queue: List[TaskSpec] = []           # remaining steps of a multi-step command
+        self.last_spec: Optional[TaskSpec] = None
         self.ref_pose = None
         self.goal: Optional[np.ndarray] = None
         self.detail = ""
@@ -648,18 +875,78 @@ class VisualTaskManager:
                 "objects": len(self._tracks())}
 
     # -------------------------------------------------------------- commands
-    def start(self, spec: TaskSpec) -> None:
+    def run_plan(self, steps: List[TaskSpec], reply: str = "", source: str = "") -> None:
+        """A whole command: one or more steps run in order. A new command replaces the old plan."""
+        with self._lock:
+            self.queue = list(steps[1:])
+            if reply or len(steps) > 1:
+                plan = " → ".join(s.action.replace("_", " ") + (f" {s.describe()}" if s.describe() and
+                                  s.describe() != s.action.replace("_", " ") else "") for s in steps)
+                self._say("TASK_PLAN", (f"{reply} " if reply else "") + (f"[{source}] " if source else "") +
+                          (f"Plan: {plan}." if len(steps) > 1 else ""))
+            if steps:
+                self.start(steps[0], keep_queue=True)
+
+    def _advance(self) -> None:
+        """Start the next step of the plan, if any."""
+        with self._lock:
+            if self.queue:
+                nxt = self.queue.pop(0)
+                self.start(nxt, keep_queue=True)
+
+    def _abort_plan(self, why: str = "") -> None:
+        if self.queue:
+            n = len(self.queue)
+            self.queue = []
+            self._say("TASK_PLAN", f"Remaining {n} step{'s' if n > 1 else ''} cancelled{(': ' + why) if why else ''}.")
+
+    def start(self, spec: TaskSpec, keep_queue: bool = False) -> None:
         with self._lock, self.o._state_lock:
             fl = self.o.flight
+            if not keep_queue:
+                self.queue = []                       # a new command replaces the rest of an old plan
+            if spec.action == "retarget" and self.last_spec is not None:
+                prev = self.last_spec
+                excl = list(prev.exclude) + ([self.target_id] if self.target_id else [])
+                spec = TaskSpec(**{**prev.__dict__, "exclude": excl, "raw": spec.raw})
+            self.last_spec = spec if spec.action not in ("query", "speed", "stop", "cancel", "retarget") else self.last_spec
             self.spec, self.target_id, self.goal, self._stand_xy = spec, None, None, None
             self._transit_alt = 0.0
             self._climb_bonus = 0.0
             self.o.active_target_name = spec.describe() or None
-            if spec.action == "stop":
+            if spec.action in ("stop", "cancel"):
+                self.queue = []
                 self._set_state("DONE")
                 fl.hover()
-                self.o.flight_mode = "HOVERING"
-                self._say("TASK_STOP", "Stopping. Holding position.")
+                if fl.is_in_air:
+                    self.o.flight_mode = "HOVERING"
+                self._say("TASK_STOP", "Stopping. Holding position." if spec.action == "stop"
+                          else "Cancelled. Holding position.")
+                return
+            if spec.action == "photo":
+                import os
+                import cv2
+                with self.o._frame_lock:
+                    frame = self.o._latest_annotated
+                out = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                   "demo_output", "snapshots")
+                os.makedirs(out, exist_ok=True)
+                path = os.path.join(out, time.strftime("snap_%H%M%S.jpg"))
+                if frame is not None:
+                    cv2.imwrite(path, frame)
+                self._set_state("DONE")
+                self._say("TASK_PHOTO", f"Photo saved: {os.path.basename(path)}." if frame is not None
+                          else "No camera frame to save yet.")
+                self._advance()
+                return
+            if spec.action == "speed":
+                cur = float(getattr(fl, "cruise_speed", 4.0))
+                new = spec.speed if spec.speed else (cur * 1.5 if spec.speed_change != "down" else cur / 1.5)
+                fl.cruise_speed = float(np.clip(new, 1.0, 8.0))
+                self._set_state("DONE")
+                self._say("TASK_SPEED", f"Cruise speed {fl.cruise_speed:.1f} m/s"
+                          + (" (limited to 1-8 m/s)." if new != fl.cruise_speed else "."))
+                self._advance()
                 return
             if spec.action == "land_here":
                 self._land("Landing here.")
@@ -682,11 +969,13 @@ class VisualTaskManager:
                     fl.hover()
                     self._say("TASK_ALTITUDE", f"Took off; holding {-self._pose()[2]:.0f} m.")
                 self.o.flight_mode = "HOVERING"
-                self._set_state("DONE")
+                self._settle = ("alt", fl.target_altitude)
+                self._set_state("SETTLE" if self.queue else "DONE")
                 return
             if spec.action == "query":
                 self._set_state("DONE")
-                self._say("QUERY_REPLY", self.describe_world())
+                self._say("QUERY_REPLY", self.answer(spec))
+                self._advance()
                 return
             if spec.action in ("face", "turn"):
                 yaw = self._pose()[3]
@@ -694,7 +983,8 @@ class VisualTaskManager:
                 fl.hover()
                 fl.hold_yaw = math.radians(head)
                 self.o.flight_mode = "HOVERING"
-                self._set_state("DONE")
+                self._settle = ("yaw", math.radians(head))
+                self._set_state("SETTLE" if self.queue else "DONE")
                 self._say("TASK_HEADING", f"Turning to heading {head:.0f}° ({compass_name(head)}).")
                 return
             if spec.unsupported:
@@ -702,14 +992,42 @@ class VisualTaskManager:
                 fl.hover()
                 self.o.flight_mode = "HOVERING"
                 self._say("TASK_UNSUPPORTED",
-                          f"I can't recognise a '{spec.unsupported}' with this camera, so I can't look for it. "
-                          f"I can find cars, houses, swimming pools, trees, benches, lamps and signs.")
+                          f"I can't do that: '{spec.unsupported}' is not something my camera can recognise or a "
+                          f"safe manoeuvre. I can find cars, houses (and read their numbers), swimming pools, trees, "
+                          f"benches, lamps and signs.")
+                self._abort_plan()
                 return
             if not fl.is_in_air:
                 fl.takeoff(altitude=self.o.config.flight.takeoff_altitude)
                 fl.hover()
             self.ref_pose = self._pose()
             self.o.flight_mode = "TASK"
+            if spec.action == "relative_move":
+                x, y, z, yaw = self.ref_pose
+                off = {"forward": 0.0, "right": 90.0, "back": 180.0, "left": -90.0}.get(spec.direction or "forward", 0.0)
+                h = yaw + math.radians(off)
+                d = float(np.clip(spec.distance or 10.0, 1.0, 300.0))
+                self.goal = np.array([x + d * math.cos(h), y + d * math.sin(h), z])
+                fl.set_target(self.goal)
+                self._set_state("MOVE")
+                self._say("TASK_STARTED", f"Moving {d:.0f} m {spec.direction or 'forward'} "
+                                          f"(heading {math.degrees(h) % 360:.0f}°).")
+                return
+            if spec.action == "return_home":
+                x, y, z, _ = self.ref_pose
+                alt = max(-z, SAFE_ALT, self.canopy.height_along((x, y), (0.0, 0.0), 4.0) + 3.0)
+                self.goal = np.array([0.0, 0.0, -alt])
+                fl.set_target(self.goal)
+                self._set_state("MOVE")
+                self._say("TASK_STARTED", f"Returning to the take-off point ({math.hypot(x, y):.0f} m away) at {alt:.0f} m.")
+                return
+            if spec.action == "look_around":
+                fl.set_target(None)
+                fl._search_base_alt = -self.ref_pose[2]
+                fl.search_altitude = -self.ref_pose[2]
+                self._set_state("LOOK")
+                self._say("TASK_STARTED", "Turning 360° to look around.")
+                return
             if spec.action == "heading_move":
                 x, y, z, _ = self.ref_pose
                 h = math.radians(spec.bearing)
@@ -781,6 +1099,20 @@ class VisualTaskManager:
         with self._lock:
             if self.spec is None or self.state in ("IDLE", "DONE", "FAILED", "LANDING"):
                 return
+            if self.state == "SETTLE":                   # altitude / heading change inside a plan
+                kind, val = getattr(self, "_settle", (None, None))
+                x, y, z, yaw = self._pose()
+                ok = (kind == "alt" and abs(-z - val) < 1.2) or (
+                     kind == "yaw" and abs((yaw - val + math.pi) % (2 * math.pi) - math.pi) < math.radians(6))
+                if ok or time.time() - self._t_state > 25:
+                    self._set_state("DONE")
+                    self._advance()
+                return
+            if self.state == "ORBITING":
+                if self.o.flight_mode != "ORBIT" and time.time() - self._t_state > 3:
+                    self._set_state("DONE")
+                    self._advance()
+                return
             if self.o.flight_mode != "TASK":           # operator took over (stop, land, other command)
                 self._set_state("IDLE")
                 return
@@ -788,8 +1120,17 @@ class VisualTaskManager:
                 x, y, z, _ = self._pose()
                 v = self.o.flight.last_cmd_velocity
                 if np.linalg.norm(np.array([x, y, z]) - self.goal) < 2.5 and v is not None and np.linalg.norm(v[:2]) < 0.8:
-                    self._finish(f"Moved {self.spec.distance:.0f} m on heading {self.spec.bearing:.0f}° "
-                                 f"({compass_name(self.spec.bearing)}).")
+                    if self.spec.action == "return_home":
+                        self._finish("Back over the take-off point.")
+                    elif self.spec.action == "relative_move":
+                        self._finish(f"Moved {self.spec.distance:.0f} m {self.spec.direction}.")
+                    else:
+                        self._finish(f"Moved {self.spec.distance:.0f} m on heading {self.spec.bearing:.0f}° "
+                                     f"({compass_name(self.spec.bearing)}).")
+                return
+            if self.state == "LOOK":
+                if self.o.flight.search_exhausted:
+                    self._finish("Looked all around. " + self.describe_world())
                 return
             if self.state == "SURVEY":
                 if self.o.flight.search_exhausted:
@@ -806,6 +1147,7 @@ class VisualTaskManager:
                     self.o.flight_mode = "HOVERING"
                     self._say("TARGET_NOT_FOUND",
                               f"Searched all around and could not see a {self.spec.describe()}. Holding position.")
+                    self._abort_plan("target not found")
                 return
             self._update_motion()
 
@@ -879,6 +1221,18 @@ class VisualTaskManager:
                     self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -low]), True)
             elif self.state == "FINAL" and (arrived or time.time() - self._t_state > 20):
                 self._finish(f"Reached the {self._name(t)}; holding {stand:.0f} m from it at {-self._pose()[2]:.0f} m.")
+        elif act == "land_near":
+            if self.state == "APPROACH":
+                if self._stand_xy is None or force:
+                    self._stand_xy = self._free_ground_near(t, x, y)
+                hold_hi = max(transit_alt, self._canopy_alt(self._stand_xy) + 3.0)
+                self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -hold_hi]), force)
+                if arrived:
+                    self._set_state("DESCEND")
+                    self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -4.0]), True)
+                    self._say("TASK_PROGRESS", f"Over open ground next to the {self._name(t)}; descending.")
+            elif self.state == "DESCEND" and ((arrived and time.time() - self._t_state > 2) or time.time() - self._t_state > 25):
+                self._land(f"Touching down next to the {self._name(t)}.")
         elif act in ("hover_over", "fly_over", "land_on"):
             if self.state == "APPROACH":
                 self._send_goal(np.array([t.pos[0], t.pos[1], -transit_alt]), force)
@@ -911,14 +1265,22 @@ class VisualTaskManager:
                 if (arrived and time.time() - self._t_state > 3.0) or time.time() - self._t_state > 25:
                     self._land(f"Touching down on the {self._name(t)}.")
         elif act == "orbit":
-            r = max(12.0, (t.footprint or 6.0) * 0.8 + 8.0) if self.spec.altitude is None else max(10.0, self.spec.altitude)
+            r_min = (t.footprint or 6.0) * 0.6 + 6.0
+            if self.spec.radius is not None:
+                r = max(float(self.spec.radius), r_min)
+            elif self.spec.altitude is not None and self.spec.revolutions is None:
+                r = max(10.0, self.spec.altitude)      # rule parser: "circle the car at 15 m"
+            else:
+                r = max(12.0, (t.footprint or 6.0) * 0.8 + 8.0)
+            rev = float(np.clip(self.spec.revolutions or 1.0, 0.25, 5.0))
             with self.o._state_lock:
                 self.o.flight.set_orbit_target(center_xyz=t.pos, radius=r, altitude=transit_alt,
-                                               speed=3.0, facing="INWARD", revolutions=1.0, direction="CCW",
+                                               speed=3.0, facing="INWARD", revolutions=rev, direction="CCW",
                                                target_name=t.cls)
                 self.o.flight_mode = "ORBIT"
-            self._set_state("DONE")
-            self._say("ORBIT_STARTED", f"Circling the {self._name(t)} once at {r:.0f} m radius, {transit_alt:.0f} m altitude.")
+            self._set_state("ORBITING")
+            laps = "once" if rev == 1 else (f"{rev:g} times")
+            self._say("ORBIT_STARTED", f"Circling the {self._name(t)} {laps} at {r:.0f} m radius, {transit_alt:.0f} m altitude.")
 
     def _name(self, t: Track) -> str:
         col = self.spec.colour if (self.spec and self.spec.colour) else t.colour
@@ -942,6 +1304,19 @@ class VisualTaskManager:
                 best, best_key = p, key
         return best
 
+    def _free_ground_near(self, t: Track, x: float, y: float) -> np.ndarray:
+        """A landing spot 6-10 m from the object, off roofs and away from canopy, preferring the
+        side facing the drone."""
+        base = math.atan2(y - t.pos[1], x - t.pos[0])
+        r0 = max(6.0, (t.footprint or 4.0) * 0.5 + 4.0)
+        for rr in (r0, r0 + 4.0):
+            for k in range(12):
+                a = base + math.radians(30 * ((k + 1) // 2) * (1 if k % 2 else -1))
+                p = np.array([t.pos[0] + rr * math.cos(a), t.pos[1] + rr * math.sin(a)])
+                if self.houses.blob_at(p, radius=3.0) is None and self.canopy.height_near(p, 3.0) < 1.0:
+                    return p
+        return np.array([t.pos[0] + r0 * math.cos(base), t.pos[1] + r0 * math.sin(base)])
+
     def _canopy_alt(self, xy, radius: float = 5.0) -> float:
         """Canopy height (m) within `radius` of xy, from the camera-built canopy map."""
         return self.canopy.height_near(xy, radius)
@@ -958,6 +1333,7 @@ class VisualTaskManager:
             self.o.flight.set_altitude(max(hold, MIN_ALT))
             self.o.flight_mode = "HOVERING"
         self._say("TASK_COMPLETE", msg)
+        self._advance()
 
     def _land(self, msg: str):
         """Straight vertical descent at 0.6 m/s over the current point, commanded directly
@@ -999,8 +1375,13 @@ class VisualTaskManager:
             t = self._get(target_id)
             where = f"the {self._name(t)}" if t else "the ground"
             self._say("TASK_COMPLETE" if ok else "TASK_FAILED",
-                      f"Landed on {where} (roof height {alt:.1f} m). Motors off." if ok
+                      (f"Landed on {where} (roof height {alt:.1f} m). Motors off." if alt > 1.5
+                       else f"Landed {'next to ' + where if t else 'on the ground'}. Motors off.") if ok
                       else "Could not confirm touchdown; holding position.")
+            if ok:
+                self._advance()
+            else:
+                self._abort_plan("landing not confirmed")
         threading.Thread(target=run, daemon=True).start()
 
     def map_image(self, half: int = 130) -> np.ndarray:
@@ -1035,6 +1416,88 @@ class VisualTaskManager:
         cv2.putText(img, "N", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 215, 255), 2)
         cv2.arrowedLine(img, (16, 50), (16, 30), (0, 215, 255), 2)
         return img
+
+    def answer(self, spec: TaskSpec) -> str:
+        """Questions about what the drone has seen and where it is."""
+        x, y, z, yaw = self._pose()
+        alt, hdg = -z, math.degrees(yaw) % 360
+        q = spec.query or "describe"
+
+        def where_is(t: Track) -> str:
+            d = math.hypot(t.pos[0] - x, t.pos[1] - y)
+            b = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
+            return f"{d:.0f} m away at heading {b:.0f}° ({compass_name(b)})"
+
+        def matching() -> List[Track]:
+            out = []
+            for t in self._tracks(3):
+                if spec.obj and t.cls != spec.obj:
+                    continue
+                if spec.colour and t.colour not in COLOUR_FAMILY.get(spec.colour, {spec.colour}):
+                    continue
+                if spec.number is not None and t.num != spec.number:
+                    continue
+                out.append(t)
+            return sorted(out, key=lambda t: math.hypot(t.pos[0] - x, t.pos[1] - y))
+
+        what = " ".join(p for p in (spec.colour, spec.obj) if p) or "objects"
+        if q == "where":
+            d0 = math.hypot(x, y)
+            b0 = math.degrees(math.atan2(y, x)) % 360
+            return (f"I'm {d0:.0f} m {compass_name(b0)} of the take-off point, at {alt:.0f} m altitude, "
+                    f"heading {hdg:.0f}° ({compass_name(hdg)}).")
+        if q == "altitude":
+            return f"I'm at {alt:.1f} m altitude."
+        if q == "heading":
+            return f"My heading is {hdg:.0f}° ({compass_name(hdg)})."
+        if q == "status":
+            task = f"{self.spec.action.replace('_', ' ')} {self.spec.describe()}" if self.spec else "no task"
+            return (f"Task: {task} ({self.state.lower()}); {self.detail or ''} Altitude {alt:.0f} m, "
+                    f"heading {hdg:.0f}°, {len(self.houses.tracks())} houses mapped.").replace("  ", " ")
+        if q == "houses":
+            read = sorted({t.num for t in self.houses.tracks() if t.num is not None})
+            n = len(self.houses.tracks())
+            return (f"I've mapped {n} houses and read the numbers on {len(read)} roofs: "
+                    f"{', '.join(map(str, read)) if read else 'none yet'}.")
+        if q == "house_number":
+            ref = (x, y, z, yaw)
+            sp = TaskSpec(action="goto", obj="house", side=spec.side or "front", colour=spec.colour)
+            t = select_target(self.houses.tracks(), sp, ref)
+            if t is None:
+                return "I don't see a house there yet."
+            if t.num is None:
+                return f"There is a house {where_is(t)}, but I haven't read its roof number yet (zoom camera is on it)."
+            return f"That is house #{t.num}, {where_is(t)}."
+        if q == "count":
+            ts = matching()
+            if not ts:
+                return f"I haven't seen any {what} so far."
+            return f"I've seen {len(ts)} {what}{'s' if len(ts) > 1 and not what.endswith('s') else ''}; the nearest is {where_is(ts[0])}."
+        if q in ("exists", "distance"):
+            if spec.number is not None:
+                t = self.houses.by_number(spec.number)
+                if t is None:
+                    return f"I haven't read a house #{spec.number} yet."
+                return f"House #{spec.number} is {where_is(t)}."
+            ts = matching()
+            if not ts:
+                return f"No, I haven't seen any {what} so far."
+            return (f"Yes, the nearest {what} is {where_is(ts[0])}." if q == "exists"
+                    else f"The nearest {what} is {where_is(ts[0])}.")
+        if q == "front":
+            seen = []
+            for t in self._tracks(3):
+                if t.cls == "tree":
+                    continue
+                b = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
+                if abs((b - hdg + 180) % 360 - 180) <= 35:
+                    seen.append((math.hypot(t.pos[0] - x, t.pos[1] - y), t))
+            if not seen:
+                return "Nothing I recognise straight ahead."
+            seen.sort(key=lambda p: p[0])
+            return "Ahead of me: " + "; ".join(f"{self._name(t) if t.cls in ('car', 'house') else t.cls} at {d:.0f} m"
+                                               for d, t in seen[:5]) + "."
+        return self.describe_world()
 
     def describe_world(self) -> str:
         tr = self._tracks(3)
