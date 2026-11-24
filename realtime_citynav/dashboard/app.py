@@ -266,6 +266,9 @@ def create_app(system_orchestrator=None):
         if app.orchestrator is not None:
             alt = app.orchestrator.config.flight.takeoff_altitude
             success = app.orchestrator.flight.takeoff(altitude=alt)
+            # Hold position after takeoff. takeoff() clears the hover flag, and with no
+            # target the controller would otherwise fall into forward search-cruise.
+            app.orchestrator.flight.hover()
             with app.orchestrator._state_lock:
                 app.orchestrator.flight_mode = "HOVERING"
             app.orchestrator.narrator.emit_event(

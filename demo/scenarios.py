@@ -1,0 +1,100 @@
+"""Scripted demo missions, one list of steps per environment.
+
+Each step:
+    do        takeoff | chat | stop | land | wait
+    text      operator command sent through /api/chat (what the viewer sees typed)
+    caption   on-screen caption for this beat of the video
+    section   chapter card shown when a new section starts (optional)
+    until     completion condition, see director.check()
+    min       minimum seconds to hold before checking the condition
+    timeout   give up waiting after this many seconds (logged as TIMEOUT)
+    hold_after extra seconds to keep rolling after the condition is met
+    speedup   playback speed for this step in the final edit (transit = faster)
+"""
+
+CITY = [
+    {"do": "takeoff", "section": "Takeoff",
+     "caption": "Arm and climb to cruise altitude",
+     "until": ("altitude_ge", 10.5), "timeout": 30, "hold_after": 1, "speedup": 2.0},
+
+    {"do": "chat", "section": "Language-guided navigation",
+     "text": "fly to the blue building",
+     "caption": "Operator: \"fly to the blue building\"",
+     "until": ("arrived", 6.0), "min": 4, "timeout": 75, "hold_after": 2, "speedup": 3.0},
+
+    {"do": "chat", "section": "Altitude command",
+     "text": "climb to 45 metres",
+     "caption": "Operator: \"climb to 45 metres\"",
+     "until": ("altitude_near", 45.0, 2.0), "min": 2, "timeout": 30, "hold_after": 1, "speedup": 2.0},
+
+    {"do": "chat", "section": "Orbit inspection",
+     "text": "circle the blue building once at 30m radius and 40m altitude",
+     "caption": "Operator: \"circle the blue building once at 30m radius and 40m altitude\"",
+     "until": ("revolutions_ge", 1.0), "min": 5, "timeout": 150, "hold_after": 1, "speedup": 4.0},
+
+    {"do": "chat", "section": "Mid-flight correction",
+     "text": "go to the tower",
+     "caption": "Operator: \"go to the tower\"",
+     "until": None, "min": 10, "timeout": 10, "speedup": 2.0},
+
+    {"do": "chat",
+     "text": "actually, go back to the blue building",
+     "caption": "Operator changes their mind mid-flight: \"go back to the blue building\"",
+     "until": ("arrived", 8.0), "min": 4, "timeout": 75, "hold_after": 1, "speedup": 3.0},
+
+    {"do": "chat", "section": "Spatial memory",
+     "text": "what landmarks have you seen so far?",
+     "caption": "Operator queries the 3D landmark memory",
+     "until": None, "min": 12, "timeout": 12, "speedup": 1.0},
+
+    {"do": "chat", "section": "Emergency stop",
+     "text": "go to the tower",
+     "caption": "Operator: \"go to the tower\"",
+     "until": ("mode", ["NAVIGATING"]), "min": 8, "timeout": 20, "speedup": 1.5},
+
+    {"do": "voice",
+     "text": "stop",
+     "caption": "Operator: \"stop\"  (emergency fast-path, bypasses the language model)",
+     "until": ("speed_le", 0.6), "min": 1, "timeout": 10, "hold_after": 3, "speedup": 1.0},
+]
+
+NEIGHBORHOOD = [
+    {"do": "takeoff", "section": "Takeoff",
+     "caption": "Arm and climb to cruise altitude",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 1, "speedup": 2.0},
+
+    {"do": "chat", "section": "Language-guided navigation",
+     "text": "fly to the car",
+     "caption": "Operator: \"fly to the car\"",
+     "until": ("arrived", 5.0), "min": 4, "timeout": 75, "hold_after": 2, "speedup": 3.0},
+
+    {"do": "chat", "section": "Orbit inspection",
+     "text": "circle the car once",
+     "caption": "Operator: \"circle the car once\"",
+     "until": ("revolutions_ge", 1.0), "min": 5, "timeout": 100, "hold_after": 1, "speedup": 4.0},
+
+    {"do": "chat", "section": "Spatial memory",
+     "text": "what have you seen so far?",
+     "caption": "Operator queries the 3D landmark memory",
+     "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+
+    {"do": "land", "section": "Landing",
+     "caption": "Landing",
+     "until": ("landed", 0.6), "min": 3, "timeout": 60, "hold_after": 1, "speedup": 3.0},
+]
+
+# Short probe used during rehearsal: take off, look around, report what memory holds.
+PROBE = [
+    {"do": "takeoff", "caption": "probe takeoff", "until": ("altitude_ge", 7.0), "timeout": 30},
+    {"do": "wait", "caption": "observe", "min": 8, "timeout": 8},
+]
+
+SCENARIOS = {"city": CITY, "neighborhood": NEIGHBORHOOD, "probe": PROBE}
+
+# Rehearsal beats (tuned one at a time before the full take).
+R_NAV = [
+    {"do": "takeoff", "caption": "takeoff", "until": ("altitude_ge", 10.5), "timeout": 30, "hold_after": 3},
+    {"do": "chat", "text": "fly to the blue building", "caption": "nav",
+     "until": ("arrived", 6.0), "min": 4, "timeout": 75, "hold_after": 3},
+]
+SCENARIOS["r_nav"] = R_NAV

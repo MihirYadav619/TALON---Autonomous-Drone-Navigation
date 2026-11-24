@@ -167,6 +167,7 @@ class RealtimeFlightController:
             self.is_orbiting = False
             self.is_following_path = False
             self.orbit_center = None
+            self.orbit_completed = False
             self.trajectory_path = None
             self.target_position = None
             self.last_avoidance_direction = None
@@ -184,6 +185,8 @@ class RealtimeFlightController:
         with self._lock:
             self.is_orbiting = False
             self.is_following_path = False
+            # A finished orbit must not make every later target count as reached.
+            self.orbit_completed = False
             if world_xyz is not None:
                 self.target_position = np.asarray(world_xyz, dtype=float).flatten()
                 self.is_hovering = False
@@ -267,6 +270,7 @@ class RealtimeFlightController:
             self.is_orbiting = False
             self.is_hovering = False
             self.target_position = None
+            self.orbit_completed = False
 
     def get_orbit_telemetry(self) -> Dict[str, Any]:
         """Get live telemetry specific to active orbit or waypoint trajectory."""

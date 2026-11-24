@@ -35,6 +35,8 @@ class CityNavOrchestrator:
     """Coordinates high-frequency flight control, perception, spatial memory,
     dialogue interruption processing, and web dashboard telemetry."""
 
+    DEPTH_REFRESH_SEC = 0.3
+
     def __init__(self, config: Optional[SystemConfig] = None):
         self.config = config or DEFAULT_CONFIG
         self.running = False
@@ -889,27 +891,39 @@ class CityNavOrchestrator:
         if cam_client is not None and _AIRSIM_AVAILABLE and not self.config.mock_airsim:
             try:
                 cam_name = self.config.airsim.camera_name
-                requests = [
-                    airsim.ImageRequest(cam_name, airsim.ImageType.Scene, False, False),
-                    airsim.ImageRequest(cam_name, airsim.ImageType.DepthPlanar, True, False)
-                ]
-                if getattr(self.perception, "engine", "") == "segmentation":
-                    requests.append(airsim.ImageRequest(cam_name, airsim.ImageType.Segmentation, False, False))
+                use_seg = getattr(self.perception, "engine", "") == "segmentation"
+                # Float depth costs ~175 ms per AirSim call vs ~65 ms for Scene+Segmentation,
+                # so refresh it at most every DEPTH_REFRESH_SEC and reuse the last map in between.
+                now = time.time()
+                need_depth = (
+                    self._last_airsim_depth is None
+                    or now - getattr(self, "_last_depth_time", 0.0) >= self.DEPTH_REFRESH_SEC
+                )
 
+                def build_requests(cam: str):
+                    kinds = ["scene"] + (["seg"] if use_seg else []) + (["depth"] if need_depth else [])
+                    reqs = []
+                    for k in kinds:
+                        if k == "scene":
+                            reqs.append(airsim.ImageRequest(cam, airsim.ImageType.Scene, False, False))
+                        elif k == "seg":
+                            reqs.append(airsim.ImageRequest(cam, airsim.ImageType.Segmentation, False, False))
+                        else:
+                            reqs.append(airsim.ImageRequest(cam, airsim.ImageType.DepthPlanar, True, False))
+                    return kinds, reqs
+
+                kinds, requests = build_requests(cam_name)
                 responses = cam_client.simGetImages(requests, vehicle_name=self.flight.vehicle_name)
-                if (not responses or len(responses) < 2 or len(responses[0].image_data_uint8) == 0) and cam_name != "0":
+                if (not responses or len(responses) < len(requests) or len(responses[0].image_data_uint8) == 0) and cam_name != "0":
                     # Fallback to default camera index "0"
-                    fallback_requests = [
-                        airsim.ImageRequest("0", airsim.ImageType.Scene, False, False),
-                        airsim.ImageRequest("0", airsim.ImageType.DepthPlanar, True, False)
-                    ]
-                    if getattr(self.perception, "engine", "") == "segmentation":
-                        fallback_requests.append(airsim.ImageRequest("0", airsim.ImageType.Segmentation, False, False))
-                    responses = cam_client.simGetImages(fallback_requests, vehicle_name=self.flight.vehicle_name)
-                if len(responses) >= 2 and len(responses[0].image_data_uint8) > 0:
-                    img1d = np.frombuffer(responses[0].image_data_uint8, dtype=np.uint8)
-                    resp_w = responses[0].width
-                    resp_h = responses[0].height
+                    kinds, requests = build_requests("0")
+                    responses = cam_client.simGetImages(requests, vehicle_name=self.flight.vehicle_name)
+                by_kind = dict(zip(kinds, responses or []))
+                if "scene" in by_kind and len(by_kind["scene"].image_data_uint8) > 0:
+                    scene = by_kind["scene"]
+                    img1d = np.frombuffer(scene.image_data_uint8, dtype=np.uint8)
+                    resp_w = scene.width
+                    resp_h = scene.height
                     if img1d.size == resp_h * resp_w * 3:
                         rgb = img1d.reshape(resp_h, resp_w, 3)
                     elif img1d.size == resp_h * resp_w * 4:
@@ -917,13 +931,21 @@ class CityNavOrchestrator:
                     else:
                         rgb = None
 
-                    depth = airsim.list_to_2d_float_array(
-                        responses[1].image_data_float, responses[1].width, responses[1].height
-                    )
-                    depth_arr = np.array(depth, dtype=np.float32)
+                    depth_arr = None
+                    if "depth" in by_kind and len(by_kind["depth"].image_data_float) > 0:
+                        d = by_kind["depth"]
+                        depth_arr = np.array(
+                            airsim.list_to_2d_float_array(d.image_data_float, d.width, d.height),
+                            dtype=np.float32,
+                        )
+                        if d.width != w or d.height != h:
+                            depth_arr = cv2.resize(depth_arr, (w, h), interpolation=cv2.INTER_NEAREST)
+                        self._last_depth_time = now
+                    elif self._last_airsim_depth is not None:
+                        depth_arr = self._last_airsim_depth
 
-                    if len(responses) >= 3 and len(responses[2].image_data_uint8) > 0:
-                        seg1d = np.frombuffer(responses[2].image_data_uint8, dtype=np.uint8)
+                    if "seg" in by_kind and len(by_kind["seg"].image_data_uint8) > 0:
+                        seg1d = np.frombuffer(by_kind["seg"].image_data_uint8, dtype=np.uint8)
                         if seg1d.size == resp_h * resp_w * 3:
                             seg = seg1d.reshape(resp_h, resp_w, 3)
                         elif seg1d.size == resp_h * resp_w * 4:
@@ -938,7 +960,6 @@ class CityNavOrchestrator:
                         # Resize to standard config resolution if AirSim returned different aspect/size
                         if resp_w != w or resp_h != h:
                             rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_LINEAR)
-                            depth_arr = cv2.resize(depth_arr, (w, h), interpolation=cv2.INTER_NEAREST)
                         self._last_airsim_rgb = rgb
                         self._last_airsim_depth = depth_arr
                         return rgb, depth_arr
