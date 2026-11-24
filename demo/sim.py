@@ -30,7 +30,7 @@ ENVS = {
     "neighborhood": {
         "exe": os.path.join(AR511, "AirSimNH", "WindowsNoEditor", "AirSimNH.exe"),
         "proc": "AirSimNH.exe",
-        "engine": "coco",
+        "engine": "segmentation",   # class per pixel; objects/colours/positions come from the camera (semantic_nh)
     },
 }
 

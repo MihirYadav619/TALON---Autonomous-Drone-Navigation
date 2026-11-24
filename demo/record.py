@@ -213,6 +213,8 @@ def main():
                 time.sleep(target - now)
             elif now - target > 1.0 / FPS:
                 stats["late"] += 1  # behind: repeat the previous image for this slot
+            if k % FPS == 0 and user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 4)     # SW_SHOWNOACTIVATE: Unreal stops rendering a minimized window
             if last_sim is None or time.time() - target < 1.0 / FPS:
                 last_sim = grabber.grab_window(hwnd)
             sim_out.stdin.write(last_sim.tobytes())

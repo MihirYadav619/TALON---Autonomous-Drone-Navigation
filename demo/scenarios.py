@@ -122,3 +122,64 @@ R_SEARCH_NEAR = [
      "until": ("revolutions_ge", 1.0), "min": 3, "timeout": 200, "hold_after": 1},
 ]
 SCENARIOS["r_search_near"] = R_SEARCH_NEAR
+
+# Neighborhood: camera-grounded tasks. No object coordinates are known in advance.
+NH_TASKS = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Find by colour", "text": "move to the red car",
+     "caption": "Operator: \"move to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Hover over", "text": "hover over the swimming pool",
+     "caption": "Operator: \"hover over the swimming pool\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Change of plan mid-flight", "text": "go to the farthest car",
+     "caption": "Operator: \"go to the farthest car\"", "until": None, "min": 8, "timeout": 8, "speedup": 2.0},
+    {"do": "chat", "text": "actually fly over the white car",
+     "caption": "Operator changes the objective: \"actually fly over the white car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "What can it see?", "text": "what do you see?",
+     "caption": "Operator: \"what do you see?\"", "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+    {"do": "chat", "section": "Unknown object", "text": "fly over the pothole",
+     "caption": "Operator: \"fly over the pothole\"", "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+    {"do": "chat", "section": "Land on a building", "text": "land on the nearest building towards the left",
+     "caption": "Operator: \"land on the nearest building towards the left\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
+]
+SCENARIOS["nh_tasks"] = NH_TASKS
+
+NH_TASKS2 = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Find by colour and direction", "text": "move to the white house in front",
+     "caption": "Operator: \"move to the white house in front\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Find by colour", "text": "move to the red car",
+     "caption": "Operator: \"move to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Hover over", "text": "hover over the swimming pole",
+     "caption": "Operator: \"hover over the swimming pole\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Circle", "text": "circle the white car",
+     "caption": "Operator: \"circle the white car\"", "until": ("revolutions_ge", 1.0), "min": 3, "timeout": 150, "hold_after": 2, "speedup": 4.0},
+    {"do": "chat", "section": "Land on a building", "text": "land on the nearest building towards the left",
+     "caption": "Operator: \"land on the nearest building towards the left\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
+]
+SCENARIOS["nh_tasks2"] = NH_TASKS2
+
+NH_FULL = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Find by colour and direction", "text": "move to the white house in front",
+     "caption": "Operator: \"move to the white house in front\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Find by colour", "text": "move to the red car",
+     "caption": "Operator: \"move to the red car\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Hover over", "text": "hover over the swimming pole",
+     "caption": "Operator: \"hover over the swimming pole\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Change the objective mid-flight", "text": "go to the farthest car",
+     "caption": "Operator: \"go to the farthest car\"", "until": None, "min": 8, "timeout": 8, "speedup": 2.0},
+    {"do": "chat", "text": "actually fly over the white car",
+     "caption": "Operator changes the objective: \"actually fly over the white car\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 2, "speedup": 3.0},
+    {"do": "chat", "section": "Circle", "text": "circle the red car",
+     "caption": "Operator: \"circle the red car\"", "until": ("revolutions_ge", 1.0), "min": 3, "timeout": 180, "hold_after": 2, "speedup": 4.0},
+    {"do": "chat", "section": "What can it see?", "text": "what do you see?",
+     "caption": "Operator: \"what do you see?\"", "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+    {"do": "chat", "section": "Unknown object", "text": "fly over the pothole",
+     "caption": "Operator: \"fly over the pothole\"", "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+    {"do": "chat", "section": "Land on a building", "text": "land on the nearest building towards the left",
+     "caption": "Operator: \"land on the nearest building towards the left\"", "until": ("task_done",), "min": 3, "timeout": 150, "hold_after": 3, "speedup": 3.0},
+]
+SCENARIOS["nh_full"] = NH_FULL

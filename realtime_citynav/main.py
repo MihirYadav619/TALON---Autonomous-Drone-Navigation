@@ -113,6 +113,8 @@ class CityNavOrchestrator:
         self._last_airsim_depth: Optional[np.ndarray] = None
         self._last_airsim_seg: Optional[np.ndarray] = None
         self._pending_orbit: Optional[Dict[str, Any]] = None   # orbit waiting for its target to be seen
+        self.semantic = None   # Neighborhood: camera-grounded object perception (semantic_nh)
+        self.tasks = None      # Neighborhood: operator task manager (visual_tasks)
         # Visual search climbs above the local clutter first (rooftops / trees).
         self.flight.search_altitude = {"city": 35.0, "neighborhood": 15.0}.get(self.config.env.name, 0.0)
         self._search_reported: bool = False
@@ -129,6 +131,8 @@ class CityNavOrchestrator:
                     if getattr(self.perception, "engine", "") == "segmentation":
                         from realtime_citynav.perception import setup_airsim_segmentation
                         setup_airsim_segmentation(self._camera_client)
+                    if self.config.env.name == "neighborhood":
+                        self._setup_visual_tasks()
                     break
                 except Exception as e:
                     if attempt < 3:
@@ -150,6 +154,23 @@ class CityNavOrchestrator:
             mock=self.config.mock_gemini
         )
         self._voice_listener: Optional[VoiceListenerThread] = None
+
+    CAMERA_PITCH_DEG = -30.0   # perception camera tilted down so ground objects stay in view
+
+    def _setup_visual_tasks(self) -> None:
+        """Neighborhood: objects are found by the camera (semantic segmentation + RGB colour +
+        depth); operator commands like 'hover over the swimming pool' run as visual tasks."""
+        from realtime_citynav.semantic_nh import SemanticNH, setup_segmentation
+        from realtime_citynav.visual_tasks import VisualTaskManager
+        n = setup_segmentation(self._camera_client)
+        cam = self.config.airsim.camera_name
+        self._camera_client.simSetCameraPose(
+            cam, airsim.Pose(airsim.Vector3r(0, 0, 0), airsim.to_quaternion(math.radians(self.CAMERA_PITCH_DEG), 0, 0)))
+        self.semantic = SemanticNH(self.config.airsim.image_width, self.config.airsim.image_height,
+                                   self.config.airsim.fov_degrees, self.CAMERA_PITCH_DEG)
+        self.tasks = VisualTaskManager(self)
+        self.DEPTH_REFRESH_SEC = 0.0           # 160x90 depth is cheap; keep it in step with the image
+        print(f"[Orchestrator] Visual tasks enabled ({n} semantic class patterns, camera pitch {self.CAMERA_PITCH_DEG:.0f} deg).")
 
     def start_mission(self, instruction: str) -> List[str]:
         """Initiate autonomous flight mission based on natural language instruction."""
@@ -676,6 +697,25 @@ class CityNavOrchestrator:
             rgb, depth = self._acquire_frames()
             pose = self.flight.get_pose()
 
+            if self.semantic is not None:
+                try:
+                    dets = self.semantic.extract(rgb, self._last_airsim_seg, depth, pose)
+                    self.tasks.on_detections(dets)
+                except Exception as e:   # never let one bad frame / task bug kill perception
+                    import traceback
+                    traceback.print_exc()
+                    dets = []
+                    self.tasks.fail(f"Internal error while running the task ({type(e).__name__}); holding position.")
+                tgt_is_tree = bool(self.tasks.spec and self.tasks.spec.obj == "tree")
+                shown = [d for d in dets if d["name"] != "tree" or tgt_is_tree]
+                annotated = self.semantic.annotate(rgb, shown, target_track=self.tasks.target_id)
+                with self._frame_lock:
+                    self._latest_rgb, self._latest_depth = rgb, depth
+                    self._latest_annotated, self._latest_detections = annotated, shown
+                self.perception.last_fps = 0.9 * getattr(self.perception, "last_fps", 0.0) +                     0.1 * (1.0 / max(time.perf_counter() - t0, 1e-3))
+                time.sleep(max(0.002, 0.033 - (time.perf_counter() - t0)))
+                continue
+
             # Run multi-engine detection (feed segmentation mask if engine is segmentation)
             det_input = self._last_airsim_seg if (getattr(self.perception, "engine", "") == "segmentation" and self._last_airsim_seg is not None) else rgb
             detections = self.perception.detect_and_project(det_input, depth, pose)
@@ -735,6 +775,25 @@ class CityNavOrchestrator:
 
         while self.running:
             time.sleep(0.1)  # 10 Hz check
+
+            # 0. Neighborhood: commands that name an object run as camera-grounded tasks
+            if self.tasks is not None and self.dialogue.has_pending_commands():
+                from realtime_citynav.visual_tasks import parse_command
+                try:
+                    msg = self.dialogue.command_queue.get_nowait()
+                except Exception:
+                    msg = None
+                if msg is not None:
+                    spec = parse_command(msg)
+                    if spec is not None:
+                        try:
+                            self.tasks.start(spec)
+                        except Exception as e:
+                            import traceback
+                            traceback.print_exc()
+                            self.tasks.fail(f"Could not start '{msg}' ({type(e).__name__}); holding position.")
+                        continue
+                    self.dialogue.queue_user_message(msg)   # not a visual task: normal dialogue path
 
             # 1. Check for mid-flight operator interruptions
             if self.dialogue.has_pending_commands():
@@ -1220,6 +1279,7 @@ class CityNavOrchestrator:
             "obstacle_avoidance": self.flight.last_avoidance_direction is not None,
             "avoidance_direction": self.flight.last_avoidance_direction,
             "fps": round(self.perception.last_fps, 1),
+            "task": self.tasks.telemetry() if self.tasks is not None else None,
             "control_hz": round(1.0 / max(getattr(self.flight, "cmd_period_ema", 0.05), 1e-3), 1),
             "control_gap_max_ms": round(1000 * getattr(self.flight, "cmd_gap_max", 0.0)),
             "perception_latency_ms": round(self.perception.last_inference_latency_ms, 1),

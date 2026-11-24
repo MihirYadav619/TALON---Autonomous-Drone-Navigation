@@ -183,6 +183,9 @@ def apply_environment_preset(cfg: SystemConfig, env_name: str, perception_engine
     if normalized in ("neighborhood", "nh", "suburb", "airsimnh"):
         cfg.env.name = "neighborhood"
         cfg.env.description = "AirSim Neighborhood suburban residential map"
+        # 16:9 like the AirSim capture (640x360 scene, 160x90 depth in settings.json)
+        cfg.airsim.image_width = 640
+        cfg.airsim.image_height = 360
         cfg.flight.takeoff_altitude = 8.0
         cfg.env.takeoff_altitude = 8.0
         cfg.flight.cruise_speed = 3.5

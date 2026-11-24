@@ -337,6 +337,7 @@ class RealtimeFlightController:
     MAX_ACCEL_XY = 2.5    # m/s^2 commanded horizontal acceleration (~14 deg tilt)
     HOVER_DECEL = 6.0     # m/s^2 allowed when an explicit hover / stop is in effect
     MAX_ACCEL_Z = 2.0     # m/s^2
+    MAX_YAW_RATE_DPS = 30.0
 
     def compute_obstacle_repulsion(self, depth_img: np.ndarray, drone_yaw: float) -> Tuple[np.ndarray, Optional[str]]:
         """Calculate reactive safety repulsion vector from depth map.
@@ -619,8 +620,9 @@ class RealtimeFlightController:
                 dir_xy = delta_xy / max(dist_xy, 1e-4)
                 speed = min(self.cruise_speed, dist_xy * self.kp)
                 v_des_xy = dir_xy * speed
-                # Desired yaw aligns toward target
-                target_yaw = math.atan2(delta_xy[1], delta_xy[0])
+                # Desired yaw aligns toward target; within a few metres the bearing to the
+                # goal swings wildly, so hold the current heading instead (no end-of-leg spin).
+                target_yaw = math.atan2(delta_xy[1], delta_xy[0]) if (self.mock or dist_xy > 5.0) else curr_yaw
             else:
                 v_des_xy = np.zeros(2, dtype=float)
                 target_yaw = curr_yaw
@@ -726,6 +728,18 @@ class RealtimeFlightController:
             dv[2] = float(np.clip(dv[2], -self.MAX_ACCEL_Z * step, self.MAX_ACCEL_Z * step))
             v_cmd = prev + dv
             self._smoothed_cmd = v_cmd
+
+            # Yaw-rate limit: turn toward the desired heading at most MAX_YAW_RATE_DPS, so a
+            # new target or arrival never produces a sudden spin (and the roll that follows).
+            def _wrap(a):
+                return (a + math.pi) % (2 * math.pi) - math.pi
+            yc = getattr(self, "_yaw_cmd", None)
+            if yc is None or abs(_wrap(yc - curr_yaw)) > math.radians(60):
+                yc = curr_yaw
+            max_turn = math.radians(self.MAX_YAW_RATE_DPS) * step
+            yc = _wrap(yc + float(np.clip(_wrap(target_yaw - yc), -max_turn, max_turn)))
+            self._yaw_cmd = yc
+            target_yaw = yc
 
         self.last_cmd_velocity = v_cmd
         # Measured command period (EMA) and worst gap, for telemetry / tuning.

@@ -102,7 +102,8 @@ class StackLink:
         self._lm_f.close()
 
 
-ACK_EVENTS = ("INTERRUPTION_HANDLED", "MISSION_STARTED", "EMERGENCY_HOVER", "QUERY_REPLY")
+ACK_EVENTS = ("INTERRUPTION_HANDLED", "MISSION_STARTED", "EMERGENCY_HOVER", "QUERY_REPLY",
+              "TASK_STARTED", "TASK_STOP", "TASK_UNSUPPORTED", "TASK_ALTITUDE", "TASK_PROGRESS")
 ACK_TIMEOUT = 25.0
 SLOW_ACK = 20.0
 
@@ -128,6 +129,9 @@ def check(cond, tel: dict, step_t0: float, ctx: dict) -> bool:
         return tel.get("mode") in cond[1]
     if kind == "speed_le":
         return (tel.get("speed") or 0) <= cond[1] and time.time() - step_t0 > 2
+    if kind == "task_done":
+        task = tel.get("task") or {}
+        return task.get("state") in ("DONE", "FAILED", "IDLE") and time.time() - step_t0 > 2
     if kind == "landed":
         return tel.get("altitude", 99) <= cond[1]
     raise ValueError(f"unknown condition {cond}")
