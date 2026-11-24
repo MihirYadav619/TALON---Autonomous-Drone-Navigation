@@ -165,6 +165,7 @@ def _find_number(t: str) -> Optional[int]:
 def parse_command(text: str) -> Optional[TaskSpec]:
     t = " " + text.lower().strip() + " "
     t = t.replace("°", " degrees ").replace("#", " number ")
+    t = re.sub(r"(\d)(m|metres?|meters?|deg|degrees?)\b", r"\1 \2", t)   # "40m" -> "40 m"
     t = re.sub(r"[^\w\s.!]", " ", t)
     t = re.sub(r"\bno\.", "no ", t)
     obj, unsupported = _find_object(t)
@@ -627,10 +628,11 @@ class VisualTaskManager:
                 return
             if spec.action in ("altitude", "takeoff"):
                 was_flying = fl.is_in_air
+                base_alt = -self._pose()[2]            # "up by 40" counts from before take-off
                 if not was_flying:
                     fl.takeoff(altitude=self.o.config.flight.takeoff_altitude)
                 if spec.altitude is not None:
-                    alt = spec.altitude if spec.distance is None else -self._pose()[2] + spec.distance
+                    alt = spec.altitude if spec.distance is None else base_alt + spec.distance
                     alt = float(np.clip(alt, 3.0, 120.0))
                     fl.hover()
                     fl.set_altitude(alt)

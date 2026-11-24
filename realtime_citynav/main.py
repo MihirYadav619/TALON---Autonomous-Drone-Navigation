@@ -855,7 +855,14 @@ class CityNavOrchestrator:
                             traceback.print_exc()
                             self.tasks.fail(f"Could not start '{msg}' ({type(e).__name__}); holding position.")
                         continue
-                    self.dialogue.queue_user_message(msg)   # not a visual task: normal dialogue path
+                    # The City landmark-mission dialogue does not apply here: say so instead of
+                    # starting a mission that searches for words like "launch".
+                    self.narrator.emit_event(
+                        "TASK_UNKNOWN",
+                        f"Sorry, I didn't understand \"{msg}\". Try e.g. 'take off', 'go up to 40 m', "
+                        f"'survey the area', 'hover over house 3', 'move to the red car', 'face 240', "
+                        f"'move 30 m towards north west', 'land on house 1'.")
+                    continue
 
             # 1. Check for mid-flight operator interruptions
             if self.dialogue.has_pending_commands():
