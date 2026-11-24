@@ -37,6 +37,8 @@ class StackLink:
         self._stop = threading.Event()
         self._tel_f = open(os.path.join(out_dir, "telemetry.jsonl"), "a", encoding="utf-8")
         self._nar_f = open(os.path.join(out_dir, "narrations.jsonl"), "a", encoding="utf-8")
+        self._lm_f = open(os.path.join(out_dir, "landmarks.jsonl"), "a", encoding="utf-8")
+        self._last_lm_t = 0.0
         self._thread = threading.Thread(target=self._sse_loop, daemon=True)
         self._thread.start()
 
@@ -51,6 +53,12 @@ class StackLink:
                             continue
                         payload = json.loads(raw[6:])
                         now = time.time()
+                        if now - self._last_lm_t >= 1.0 and payload.get("landmarks") is not None:
+                            self._last_lm_t = now
+                            lms = [{"name": l.get("name"), "pos": l.get("pos"), "count": l.get("count")}
+                                   for l in payload["landmarks"]]
+                            self._lm_f.write(json.dumps({"t": now, "landmarks": lms}) + "\n")
+                            self._lm_f.flush()
                         tel = payload.get("telemetry")
                         if tel:
                             with self._lock:
@@ -80,7 +88,8 @@ class StackLink:
             return [n for n in self.narrations if n["t"] >= t0]
 
     def post(self, path: str, body=None):
-        r = requests.post(f"{self.base}{path}", json=body or {}, timeout=15)
+        # /api/land blocks until touchdown (~20 s); everything else answers at once.
+        r = requests.post(f"{self.base}{path}", json=body or {}, timeout=90 if path == "/api/land" else 15)
         try:
             return r.json()
         except ValueError:
@@ -90,6 +99,12 @@ class StackLink:
         self._stop.set()
         self._tel_f.close()
         self._nar_f.close()
+        self._lm_f.close()
+
+
+ACK_EVENTS = ("INTERRUPTION_HANDLED", "MISSION_STARTED", "EMERGENCY_HOVER", "QUERY_REPLY")
+ACK_TIMEOUT = 25.0
+SLOW_ACK = 20.0
 
 
 # ---------------------------------------------------------------- conditions
@@ -159,6 +174,21 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
                 raise ValueError(action)
         print(f"[director] {i:02d} {action:7s} {step.get('text', '')!r} -> {resp}")
 
+        # Chat commands are classified asynchronously (Gemini, ~3 s). Wait for the
+        # stack to acknowledge before timing the beat, so slow replies cannot make a
+        # condition look satisfied by the previous state.
+        ack_latency = None
+        t_sent = t0
+        if action == "chat" and not dry:
+            while time.time() - t0 < ACK_TIMEOUT:
+                acks = [n for n in link.narrations_since(t0) if n.get("event_type") in ACK_EVENTS]
+                if acks:
+                    ack_latency = acks[0]["t"] - t0
+                    break
+                time.sleep(0.1)
+            print(f"[director]    ack {'%.1fs' % ack_latency if ack_latency is not None else 'MISSING'}")
+            t0 = time.time()
+
         # Hold for at least `min`, then until the condition holds, at most `timeout`.
         timeout = step.get("timeout", 30)
         min_hold = step.get("min", 0)
@@ -166,7 +196,12 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
         while True:
             el = time.time() - t0
             tel = link.tel()
-            if el >= min_hold and check(step.get("until"), tel, t0, {}):
+            cond = step.get("until")
+            # The stack resets revolution_count the instant an orbit completes, which a
+            # 10 Hz sample can miss; the ORBIT_COMPLETED event is the reliable signal.
+            orbit_done = cond is not None and cond[0] == "revolutions_ge" and any(
+                n.get("event_type") == "ORBIT_COMPLETED" for n in link.narrations_since(t0))
+            if el >= min_hold and (orbit_done or check(cond, tel, t0, {})):
                 met = True
                 break
             if el >= timeout:
@@ -182,10 +217,11 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
             if n.get("event_type") not in ("CADENCE_UPDATE", "OBSTACLE_AVOIDANCE")
         ]
         rec = {
-            "t": t0, "t_end": t1, "kind": "step", "index": i, "do": action,
+            "t": t0, "t_sent": t_sent, "t_end": t1, "kind": "step", "index": i, "do": action,
             "text": step.get("text"), "caption": step.get("caption"),
             "section": step.get("section"), "speedup": step.get("speedup", 1.0),
-            "condition_met": met, "api_response": resp,
+            "until": step.get("until"),
+            "condition_met": met, "api_response": resp, "ack_latency": ack_latency,
             "replies": [{"t": n["t"], "event_type": n.get("event_type"), "message": n.get("message")} for n in replies[:6]],
             "tel_end": link.tel(),
         }
@@ -195,7 +231,20 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
         print(f"[director]    {status} after {t1 - t0:5.1f}s  mode={rec['tel_end'].get('mode')} "
               f"alt={rec['tel_end'].get('altitude')} dist={rec['tel_end'].get('distance_to_target')}")
 
-    cues.write(json.dumps({"t": time.time(), "kind": "run_end"}) + "\n")
+    # Grade the take so a bad one (Gemini outage, timeout) is never edited by accident.
+    cues.flush()
+    problems = []
+    for line in open(os.path.join(out_dir, "cues.jsonl"), encoding="utf-8"):
+        c = json.loads(line)
+        if c.get("kind") != "step" or c["t"] < start:
+            continue
+        if not c["condition_met"] and c.get("until") is not None:
+            problems.append(f"step {c['index']} timed out")
+        if c["do"] == "chat" and (c.get("ack_latency") is None or c["ack_latency"] > SLOW_ACK):
+            problems.append(f"step {c['index']} ack {c.get('ack_latency')}")
+    verdict = "GOOD" if not problems else "BAD: " + "; ".join(problems)
+    cues.write(json.dumps({"t": time.time(), "kind": "run_end", "verdict": verdict}) + "\n")
+    print(f"[director] take verdict: {verdict}")
     cues.close()
     link.close()
     print(f"[director] done in {time.time() - start:.1f}s -> {out_dir}")

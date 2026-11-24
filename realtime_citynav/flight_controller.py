@@ -147,7 +147,13 @@ class RealtimeFlightController:
         with self._lock:
             if not self.mock and self.client is not None:
                 try:
-                    self.client.landAsync(vehicle_name=self.vehicle_name).join()
+                    # landAsync can return early if another command preempts it;
+                    # confirm touchdown and retry a couple of times.
+                    for _ in range(3):
+                        self.client.landAsync(timeout_sec=40, vehicle_name=self.vehicle_name).join()
+                        state = self.client.getMultirotorState(vehicle_name=self.vehicle_name)
+                        if state.landed_state == airsim.LandedState.Landed:
+                            break
                     self.is_in_air = False
                     self.is_hovering = True
                     return True

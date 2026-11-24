@@ -571,7 +571,7 @@ class CityNavOrchestrator:
             loop_start = time.perf_counter()
 
             # When vehicle is IDLE on ground, idle without issuing flight commands
-            if self.flight_mode == "IDLE" or not self.flight.is_in_air:
+            if self.flight_mode in ("IDLE", "LANDING") or not self.flight.is_in_air:
                 time.sleep(dt)
                 continue
 
@@ -1253,6 +1253,7 @@ def main():
     parser.add_argument("--instruction", type=str, default="", help="Initial navigation instruction")
     parser.add_argument("--takeoff", "--auto-takeoff", dest="auto_takeoff", action="store_true", help="Automatically arm and take off on startup")
     parser.add_argument("--api-key", "--gemini-key", type=str, default="", help="Gemini 2.0 Flash API Key")
+    parser.add_argument("--no-llm", action="store_true", help="Use the rule-based command parser instead of Gemini")
     parser.add_argument("--voice-mic", action="store_true", help="Enable background local microphone listener for hands-free voice control")
     args = parser.parse_args()
 
@@ -1268,6 +1269,8 @@ def main():
     cfg.dashboard.port = args.port
     if args.api_key:
         cfg.cognitive.api_key = args.api_key
+    if args.no_llm:
+        cfg.mock_gemini = True
     if args.mock:
         cfg.mock_airsim = True
         cfg.mock_perception = True

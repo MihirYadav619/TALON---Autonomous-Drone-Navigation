@@ -283,9 +283,14 @@ def create_app(system_orchestrator=None):
     def land_command():
         """Trigger landing sequence."""
         if app.orchestrator is not None:
-            success = app.orchestrator.flight.land()
+            # Enter LANDING first so the 20 Hz flight loop stops issuing velocity
+            # commands, which would otherwise cancel AirSim's landAsync.
             with app.orchestrator._state_lock:
                 app.orchestrator.flight_mode = "LANDING"
+            success = app.orchestrator.flight.land()
+            if success:
+                with app.orchestrator._state_lock:
+                    app.orchestrator.flight_mode = "IDLE"
             app.orchestrator.narrator.emit_event(
                 "LANDING_INITIATED",
                 "Manual landing sequence initiated."

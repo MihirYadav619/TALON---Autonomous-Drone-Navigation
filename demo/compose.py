@@ -1,0 +1,402 @@
+"""Edit recorded takes into the final demo video (1920x1080, 30 fps, H.264, no audio).
+
+Everything shown comes from the take's own logs:
+  * main view     the AirSim window (airsim.mp4)
+  * inset         the stack's onboard perception feed (feed.mp4)
+  * HUD           telemetry.jsonl (mode, altitude, speed, target)
+  * mini-map      telemetry positions + landmarks.jsonl (what memory holds at that moment)
+  * captions      cues.jsonl (operator command) + narrations.jsonl (stack's reply)
+Transit stretches are sped up per scenario step and labelled on screen ("3x").
+
+Usage:
+    python demo/compose.py --take ../demo_output/runs/city_take3:City \
+                           --take ../demo_output/runs/nh_take2:Neighborhood \
+                           --out ../demo_output/TALON_demo.mp4
+"""
+
+import argparse
+import bisect
+import json
+import math
+import os
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from record import FFMPEG  # noqa: E402
+
+W, H, FPS = 1920, 1080, 30
+FONT_DIR = r"C:\Windows\Fonts"
+
+
+def font(name, size):
+    return ImageFont.truetype(os.path.join(FONT_DIR, name), size)
+
+
+F_TITLE = font("segoeuib.ttf", 76)
+F_SUB = font("segoeuisl.ttf", 36)
+F_SEC = font("segoeuib.ttf", 58)
+F_CAP = font("seguisb.ttf", 34)
+F_REPLY = font("segoeui.ttf", 26)
+F_HUD = font("consola.ttf", 24)
+F_HUDB = font("consolab.ttf", 24)
+F_SMALL = font("segoeui.ttf", 22)
+F_BADGE = font("segoeuib.ttf", 30)
+
+ACCENT = (64, 200, 255)
+WHITE = (240, 244, 248)
+DIM = (160, 170, 182)
+PANEL = (12, 16, 22, 190)
+
+# Replies worth surfacing as captions; cadence / obstacle chatter is left out.
+REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
+                "EMERGENCY_HOVER", "ALTITUDE_ADJUSTED", "TAKEOFF_COMPLETED")
+
+
+def jl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def clean_reply(ev):
+    m = ev.get("message") or ""
+    if m.startswith("Operator Interruption ["):
+        intent = m[len("Operator Interruption ["):m.index("]")]
+        body = m[m.index("]:") + 2:].strip()
+        if " (Target:" in body:
+            body = body[:body.index(" (Target:")]
+        return f"[{intent}] {body}"
+    return m
+
+
+class Take:
+    def __init__(self, path, label):
+        self.path, self.label = path, label
+        self.rec = json.load(open(os.path.join(path, "recording.json")))
+        self.cues = [c for c in jl(os.path.join(path, "cues.jsonl")) if c["kind"] == "step"]
+        end = [c for c in jl(os.path.join(path, "cues.jsonl")) if c["kind"] == "run_end"]
+        self.verdict = end[-1].get("verdict", "?") if end else "?"
+        self.tel = jl(os.path.join(path, "telemetry.jsonl"))
+        self.tel_t = [r["t"] for r in self.tel]
+        self.nar = [n for n in jl(os.path.join(path, "narrations.jsonl")) if n.get("event_type") in REPLY_EVENTS]
+        self.lms = jl(os.path.join(path, "landmarks.jsonl"))
+        self.lm_t = [r["t"] for r in self.lms]
+        self.t0 = self.rec["t_start"]
+        # map extent from the whole flight + landmarks
+        pts = [r["position"][:2] for r in self.tel]
+        for snap in self.lms[-1:]:
+            pts += [l["pos"][:2] for l in snap["landmarks"]]
+        pts = np.array(pts) if pts else np.zeros((1, 2))
+        lo, hi = pts.min(0) - 15, pts.max(0) + 15
+        span = max(hi - lo)
+        c = (lo + hi) / 2
+        self.map_lo, self.map_span = c - span / 2, span
+
+    def tel_at(self, t):
+        i = bisect.bisect_left(self.tel_t, t)
+        i = min(max(i, 0), len(self.tel) - 1)
+        return self.tel[i] if self.tel else {}
+
+    def landmarks_at(self, t):
+        i = bisect.bisect_right(self.lm_t, t) - 1
+        return self.lms[i]["landmarks"] if i >= 0 else []
+
+    def segments(self):
+        """(src_t0, src_t1, speed, cue) covering the take; gaps between steps play at 1x."""
+        segs = []
+        first = self.cues[0]["t"] - 1.5
+        prev = first
+        for c in self.cues:
+            t_sent = min(c.get("t_sent", c["t"]), c["t"])
+            if t_sent > prev + 0.05:
+                segs.append((prev, t_sent, 1.0, None))
+            if c["t"] - t_sent > 0.05:
+                # command sent, stack still interpreting it: keep the caption up;
+                # long waits (Gemini under load) are sped up and badged like transit
+                wait = c["t"] - t_sent
+                segs.append((t_sent, c["t"], 1.0 if wait < 5 else 3.0, dict(c, _waiting=True)))
+            segs.append((c["t"], c["t_end"], float(c.get("speedup", 1.0)), c))
+            prev = c["t_end"]
+        segs.append((prev, prev + 2.0, 1.0, None))
+        return segs
+
+
+# ------------------------------------------------------------------ drawing
+def rounded(draw, box, fill, r=14):
+    draw.rounded_rectangle(box, radius=r, fill=fill)
+
+
+def card(title, subtitle_lines, bg=(8, 12, 18)):
+    img = Image.new("RGB", (W, H), bg)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, H // 2 - 200, 12, H // 2 + 200], fill=ACCENT)
+    y = H // 2 - 150
+    d.text((140, y), title, font=F_TITLE, fill=WHITE)
+    y += 120
+    for line in subtitle_lines:
+        d.text((144, y), line, font=F_SUB, fill=DIM)
+        y += 54
+    return np.array(img)[:, :, ::-1]
+
+
+def wrap(text, fnt, width, draw):
+    words, lines, cur = text.split(), [], ""
+    for w_ in words:
+        trial = (cur + " " + w_).strip()
+        if draw.textlength(trial, font=fnt) <= width:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = w_
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def draw_minimap(d, take, t, box):
+    x0, y0, x1, y1 = box
+    rounded(d, box, PANEL)
+    d.text((x0 + 16, y0 + 10), "MAP  (top-down, NED x/y)", font=F_SMALL, fill=DIM)
+    pad = 16
+    mx0, my0, mx1, my1 = x0 + pad, y0 + 44, x1 - pad, y1 - pad
+    size = min(mx1 - mx0, my1 - my0)
+
+    def to_px(p):
+        # North (x) up, East (y) right
+        u = (p[1] - take.map_lo[1]) / take.map_span
+        v = (p[0] - take.map_lo[0]) / take.map_span
+        return (mx0 + u * size, my0 + (1 - v) * size)
+
+    colors = {"tree": (90, 190, 110), "blue building": (80, 150, 255), "tower": (255, 200, 80),
+              "fountain": (120, 230, 230), "car": (255, 120, 120), "house": (230, 170, 255),
+              "stop sign": (255, 80, 80), "truck": (255, 160, 90)}
+    for l in take.landmarks_at(t):
+        if (l.get("count") or 0) < 3:
+            continue
+        px, py = to_px(l["pos"])
+        col = colors.get(l["name"], (200, 200, 200))
+        r = 5 if l["name"] == "tree" else 8
+        d.ellipse([px - r, py - r, px + r, py + r], fill=col)
+    trail = [r["position"] for r in take.tel if r["t"] <= t][::3]
+    if len(trail) > 1:
+        d.line([to_px(p) for p in trail], fill=ACCENT, width=3)
+    cur = take.tel_at(t)
+    if cur.get("position"):
+        px, py = to_px(cur["position"])
+        yaw = cur.get("yaw", 0.0)
+        tip = (px + 14 * math.sin(yaw), py - 14 * math.cos(yaw))
+        d.ellipse([px - 7, py - 7, px + 7, py + 7], fill=WHITE)
+        d.line([(px, py), tip], fill=WHITE, width=3)
+    # legend
+    ly = y1 - 34
+    lx = x0 + 16
+    for name in ("blue building", "tower", "fountain", "car", "house", "tree"):
+        if any(l["name"] == name and (l.get("count") or 0) >= 3 for l in take.landmarks_at(t)):
+            d.ellipse([lx, ly + 6, lx + 12, ly + 18], fill=colors[name])
+            d.text((lx + 18, ly), name, font=F_SMALL, fill=DIM)
+            lx += 28 + int(d.textlength(name, font=F_SMALL)) + 10
+
+
+def draw_hud(d, tel, box):
+    x0, y0, x1, y1 = box
+    rounded(d, box, PANEL)
+    rows = [
+        ("MODE", str(tel.get("mode", "-"))),
+        ("TARGET", str(tel.get("active_target") or "-")[:22]),
+        ("ALT", f"{tel.get('altitude', 0):6.1f} m"),
+        ("SPEED", f"{tel.get('speed', 0):6.1f} m/s"),
+        ("PERCEPTION", f"{tel.get('fps', 0):4.1f} fps  {tel.get('perception_engine', '')}"),
+    ]
+    if tel.get("is_orbiting"):
+        rows.append(("ORBIT", f"{tel.get('revolution_count', 0):.2f} rev  r={tel.get('orbit_radius') or 0:.0f} m"))
+    y = y0 + 14
+    for k, v in rows:
+        d.text((x0 + 18, y), k, font=F_HUD, fill=DIM)
+        d.text((x0 + 170, y), v, font=F_HUDB, fill=WHITE)
+        y += 34
+
+
+def render_frame(base, feed, take, t, cue, speed, section_alpha, env_label):
+    frame = cv2.resize(base, (W, H), interpolation=cv2.INTER_CUBIC)
+    img = Image.fromarray(frame[:, :, ::-1]).convert("RGBA")
+    over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(over)
+    tel = take.tel_at(t)
+
+    # top-left: environment + HUD
+    rounded(d, (30, 28, 470, 78), PANEL)
+    d.text((48, 34), f"TALON  ·  {env_label}", font=F_BADGE, fill=ACCENT)
+    draw_hud(d, tel, (30, 92, 470, 92 + 30 + 34 * (6 if tel.get("is_orbiting") else 5)))
+
+    # top-right: mini-map
+    draw_minimap(d, take, t, (W - 450, 28, W - 30, 468))
+
+    # bottom-right: perception inset
+    fw, fh = 480, 360
+    fx, fy = W - fw - 30, H - fh - 150
+    rounded(d, (fx - 8, fy - 40, fx + fw + 8, fy + fh + 8), PANEL)
+    d.text((fx + 4, fy - 36), "Onboard perception (AirSim segmentation + depth)", font=F_SMALL, fill=DIM)
+
+    # speed badge
+    if speed > 1.01:
+        rounded(d, (W // 2 - 60, 30, W // 2 + 60, 82), (255, 180, 40, 220))
+        d.text((W // 2 - 30, 36), f"{speed:g}x", font=F_BADGE, fill=(20, 20, 20))
+
+    # bottom caption: operator command + latest stack reply within this step
+    if cue is not None:
+        cap = cue.get("caption") or ""
+        replies = [n for n in take.nar if cue.get("t_sent", cue["t"]) - 0.5 <= n["t"] <= t]
+        reply = clean_reply(replies[-1]) if replies else ""
+        if cue.get("_waiting") and cue["do"] == "chat":
+            reply = "interpreting command…"
+        lines = wrap(cap, F_CAP, W - 700, d)[:2]
+        rlines = wrap("System: " + reply, F_REPLY, W - 700, d)[:2] if reply else []
+        bh = 24 + 46 * len(lines) + 36 * len(rlines) + 16
+        rounded(d, (30, H - 30 - bh, W - 560, H - 30), (8, 10, 14, 215))
+        y = H - 30 - bh + 16
+        for ln in lines:
+            d.text((56, y), ln, font=F_CAP, fill=WHITE)
+            y += 46
+        for ln in rlines:
+            d.text((56, y), ln, font=F_REPLY, fill=ACCENT)
+            y += 36
+
+    img = Image.alpha_composite(img, over)
+    out = np.array(img.convert("RGB"))[:, :, ::-1].copy()
+    inset = cv2.resize(feed, (fw, fh), interpolation=cv2.INTER_LINEAR)
+    out[fy:fy + fh, fx:fx + fw] = inset
+
+    # section chapter overlay (fades out)
+    if section_alpha > 0 and cue is not None and cue.get("section"):
+        band = out.copy()
+        cv2.rectangle(band, (0, H // 2 - 70), (W, H // 2 + 70), (10, 12, 16), -1)
+        out = cv2.addWeighted(band, 0.75 * section_alpha, out, 1 - 0.75 * section_alpha, 0)
+        pimg = Image.fromarray(out[:, :, ::-1])
+        pd = ImageDraw.Draw(pimg)
+        txt = cue["section"]
+        tw = pd.textlength(txt, font=F_SEC)
+        col = tuple(int(c * section_alpha + 30 * (1 - section_alpha)) for c in WHITE)
+        pd.text(((W - tw) / 2, H // 2 - 40), txt, font=F_SEC, fill=col)
+        out = np.array(pimg)[:, :, ::-1].copy()
+    return out
+
+
+class SourceReader:
+    """Sequential reader returning the frame for a monotonically increasing source time."""
+
+    def __init__(self, path, t0):
+        self.cap = cv2.VideoCapture(path)
+        self.t0, self.idx, self.frame = t0, -1, None
+
+    def at(self, t):
+        want = int(round((t - self.t0) * FPS))
+        while self.idx < want:
+            ok, f = self.cap.read()
+            if not ok:
+                break
+            self.idx += 1
+            self.frame = f
+        return self.frame
+
+
+def write_take(enc, take, stats):
+    sim = SourceReader(os.path.join(take.path, "airsim.mp4"), take.t0)
+    feed = SourceReader(os.path.join(take.path, "feed.mp4"), take.t0)
+    for (s0, s1, speed, cue) in take.segments():
+        n_out = max(1, int((s1 - s0) / speed * FPS))
+        for j in range(n_out):
+            t = s0 + j * speed / FPS
+            base, fd = sim.at(t), feed.at(t)
+            if base is None or fd is None:
+                continue
+            out_elapsed = j / FPS
+            alpha = 0.0
+            if cue is not None and cue.get("section"):
+                alpha = 1.0 if out_elapsed < 1.2 else max(0.0, 1 - (out_elapsed - 1.2) / 0.5)
+            enc.stdin.write(render_frame(base, fd, take, t, cue, speed, alpha, take.label).tobytes())
+            stats["frames"] += 1
+
+
+def take_summary(take):
+    dist = sum(math.dist(take.tel[i]["position"][:2], take.tel[i + 1]["position"][:2])
+               for i in range(len(take.tel) - 1))
+    acks = [c["ack_latency"] for c in take.cues if c.get("ack_latency") is not None]
+    fps = [r.get("fps", 0) for r in take.tel if r.get("mode") != "IDLE"]
+    names = sorted({l["name"] for l in (take.lms[-1]["landmarks"] if take.lms else []) if (l.get("count") or 0) >= 3})
+    return {"distance_m": dist, "duration_s": take.cues[-1]["t_end"] - take.cues[0]["t"],
+            "commands": sum(1 for c in take.cues if c["do"] in ("chat", "voice")),
+            "ack_median_s": float(np.median(acks)) if acks else None,
+            "perception_fps_median": float(np.median(fps)) if fps else None,
+            "landmark_classes": names}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--take", action="append", required=True, help="run_dir:Label")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--allow-bad", action="store_true")
+    a = ap.parse_args()
+
+    takes = []
+    for spec in a.take:
+        path, label = spec.rsplit(":", 1)
+        tk = Take(path, label)
+        if not tk.verdict.startswith("GOOD") and not a.allow_bad:
+            sys.exit(f"{path}: take verdict is '{tk.verdict}'. Use --allow-bad to edit it anyway.")
+        takes.append(tk)
+
+    enc = subprocess.Popen(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+         "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium",
+         "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", a.out],
+        stdin=subprocess.PIPE)
+    stats = {"frames": 0}
+
+    def hold(img, seconds):
+        for _ in range(int(seconds * FPS)):
+            enc.stdin.write(img.tobytes())
+            stats["frames"] += 1
+
+    hold(card("TALON", [
+        "Language-guided autonomous drone navigation in AirSim",
+        "AR511 Autonomous Mobile Robotics  ·  IIT Mandi",
+        "Dharmesh Sahu (B24033)  ·  Mihir Yadav (B24341)",
+    ]), 4.0)
+    hold(card("How this video was made", [
+        "Real-time runs of the TALON stack in AirSim, captured from the simulator window.",
+        "Operator commands are typed text sent to the cockpit API at scripted times (no audio).",
+        "Commands were interpreted by TALON's rule-based parser: the Gemini API was",
+        "returning 503 (overloaded) errors during recording.",
+        "The stack plans and flies on its own; every reply shown is its own output.",
+        "Long transit stretches are sped up and marked on screen (e.g. 3x).",
+    ]), 9.0)
+
+    summaries = []
+    for tk in takes:
+        hold(card(tk.label, [{"City": "AirSim CityEnviron  ·  ground-truth segmentation perception",
+                              "Neighborhood": "AirSim Neighborhood  ·  YOLOv8 (COCO) perception"}.get(tk.label, "")]), 2.5)
+        write_take(enc, tk, stats)
+        summaries.append((tk.label, take_summary(tk)))
+
+    lines = []
+    for label, s in summaries:
+        lines.append(f"{label}: {s['commands']} commands, {s['distance_m']:.0f} m flown in "
+                     f"{s['duration_s'] / 60:.1f} min, median command handling {s['ack_median_s'] or 0:.1f} s")
+    hold(card("Measured in these runs", lines + ["", "github.com/dhakkann/TALON"]), 6.0)
+
+    enc.stdin.close()
+    enc.wait()
+    print(f"[compose] wrote {a.out}: {stats['frames']} frames ({stats['frames'] / FPS / 60:.1f} min)")
+    with open(os.path.splitext(a.out)[0] + "_summary.json", "w") as f:
+        json.dump(dict(summaries), f, indent=2)
+
+
+if __name__ == "__main__":
+    main()

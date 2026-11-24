@@ -51,6 +51,7 @@ gdi32.SelectObject.argtypes = [_H, _H]
 gdi32.BitBlt.argtypes = [_H, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, _H, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
 gdi32.DeleteObject.argtypes = [_H]
 gdi32.DeleteDC.argtypes = [_H]
+user32.PrintWindow.argtypes = [_H, _H, ctypes.c_uint]
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
@@ -122,6 +123,12 @@ class GdiGrabber:
         gdi32.BitBlt(self.hdc, 0, 0, self.w, self.h, self.hdc_screen, self.x, self.y, SRCCOPY)
         return np.frombuffer(self.buf, dtype=np.uint8).reshape(self.h, self.w, 4)[:, :, :3].copy()
 
+    def grab_window(self, hwnd):
+        """Render the window's own client area, even when other windows cover it."""
+        PW_CLIENTONLY, PW_RENDERFULLCONTENT = 0x1, 0x2
+        user32.PrintWindow(hwnd, self.hdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+        return np.frombuffer(self.buf, dtype=np.uint8).reshape(self.h, self.w, 4)[:, :, :3].copy()
+
     def close(self):
         gdi32.DeleteObject(self.hbmp)
         gdi32.DeleteDC(self.hdc)
@@ -178,7 +185,8 @@ def main():
     hwnd, title = find_window(a.window.split(","))
     if not hwnd:
         sys.exit(f"simulator window not found ({a.window})")
-    set_topmost(hwnd, True)
+    set_topmost(hwnd, True)  # restores a minimized window
+    set_topmost(hwnd, False)  # PrintWindow does not need it on top
     time.sleep(0.5)
     x, y, w, h = client_rect(hwnd)
     print(f"[record] capturing '{title.strip()}' at {x},{y} {w}x{h}")
@@ -206,7 +214,7 @@ def main():
             elif now - target > 1.0 / FPS:
                 stats["late"] += 1  # behind: repeat the previous image for this slot
             if last_sim is None or time.time() - target < 1.0 / FPS:
-                last_sim = grabber.grab()
+                last_sim = grabber.grab_window(hwnd)
             sim_out.stdin.write(last_sim.tobytes())
             f = feed.latest
             f = blank if f is None else (f if f.shape[:2] == (fh, fw) else cv2.resize(f, (fw, fh)))
@@ -234,7 +242,7 @@ def main():
             p.wait()
         feed.stop.set()
         grabber.close()
-        set_topmost(hwnd, False)
+        pass
         meta.update({"t_end": time.time(), "frames": stats["frames"], "late_slots": stats["late"],
                      "feed_frames_received": feed.count})
         with open(os.path.join(a.out, "recording.json"), "w") as f:

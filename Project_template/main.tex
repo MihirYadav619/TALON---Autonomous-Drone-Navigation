@@ -260,6 +260,43 @@ As detailed in Table~\ref{tab:sota_comparison}, our proposed architecture outper
 \subsection{Qualitative Analysis}
 Fig.~\ref{fig:Qualitative} illustrates key operational behaviors. In Fig.~\ref{fig:Qualitative}(a), the Web Cockpit displays real-time landmark detections ($>0.88$ confidence) and HUD telemetry. Fig.~\ref{fig:Qualitative}(b) shows the tactical 3D radar smoothly steering around an unmapped pillar within $4\text{ m}$. In Fig.~\ref{fig:Qualitative}(c), the drone executes a stable $5.0\text{ m}$ orbital inspection around the target landmark. Crucially, Fig.~\ref{fig:Qualitative}(d) compares our continuous APF trajectory against CityNavAgent: while the baseline suffers a near-collision ($<1.5\text{ m}$) and 11-second stop-and-go stutter, our framework maintains a safe clearance buffer and continuous aerodynamic flight velocity.
 
+\subsection{Recorded Closed-Loop Runs in AirSim}
+To complement the benchmark tables, we recorded two end-to-end missions of the full stack in the live simulator (AirSim CityEnviron with ground-truth segmentation perception, and AirSim Neighborhood with YOLOv8n COCO perception on CPU). Operator commands were typed text sent to the cockpit API at scripted times; the stack interpreted each command, planned, and flew on its own. All numbers in this subsection come from the logged telemetry (10~Hz), narration events, and landmark-memory snapshots of these runs, and are reproducible with the \texttt{demo/} scripts in the repository.
+
+\begin{figure}[htbp]
+	\centering
+	\includegraphics[width=0.95\linewidth]{images/fig_city_trajectory.png}
+	\caption{Top-down flown path of the recorded CityEnviron mission with landmarks held in spatial memory. Numbers mark where each operator beat began: (0)~takeoff, (1)~``fly to the blue building'', (2)~``climb to 45 metres'', (3)~``circle the blue building once at 30m radius and 40m altitude'', (4)~``go to the tower'', (5)~``no, go back to the blue building'', (6)~memory query, (7)~``go to the tower'', (8)~``stop''.}
+	\label{fig:CityTrajectory}
+\end{figure}
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_city_timeline.png}
+	\caption{Altitude and speed over the CityEnviron mission; dotted lines mark the operator beats of Fig.~\ref{fig:CityTrajectory}. The drone climbs over rooftops before transiting (beat~1), holds 40~m during the 86~s orbit (beat~3), diverts mid-flight (beats~4--5), and brakes from 4.0~m/s to below 1~m/s within 0.43~s of the stop command (beat~8).}
+	\label{fig:CityTimeline}
+\end{figure*}
+
+\textbf{CityEnviron mission.} The nine-beat mission (Fig.~\ref{fig:CityTrajectory}, Fig.~\ref{fig:CityTimeline}) covered 347~m in 182~s. The orbit command produced one full revolution in 86~s at a measured radius of $29.7 \pm 2.4$~m about the landmark's remembered position (commanded: 30~m) at 40~m altitude. The mid-flight correction re-targeted the vehicle 10~s into a transit toward the tower and returned it to the previously visited building from spatial memory. The emergency stop, routed through the fast path that bypasses language interpretation, reduced speed from 4.0~m/s to below 1~m/s within 0.43~s (bounded by the 10~Hz telemetry log).
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.85\textwidth]{images/fig_nh_orbit_landing.png}
+	\caption{Recorded Neighborhood mission. Left: flown path, an orbit of a detected car (commanded 15~m radius, 15~m altitude), and touchdown. Right: altitude profile; beats are (0)~takeoff, (1)~``fly to the traffic light'', (2)~orbit, (3)~memory query, (4)~``descend to 3 metres'' (clamped by the parser to its 5~m observation floor), (5)~land.}
+	\label{fig:NHRun}
+\end{figure*}
+
+\textbf{Neighborhood mission.} With COCO-class landmarks (cars, traffic lights) the same command set transfers unchanged (Fig.~\ref{fig:NHRun}): the orbit completed in 41~s at 15~m altitude, and the landing sequence brought the vehicle from 5~m to the ground (0.37~m) in 22~s.
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_latency.png}
+	\caption{Measured latencies. Left: cost of one AirSim \texttt{simGetImages} call per request type at $256\times144$ in CityEnviron (median of five calls). Right: time from an operator command to the handled intent, pooled over all recorded rehearsals and takes, for the Gemini planner (45 handled, 5 never handled) and the rule-based parser (19 handled).}
+	\label{fig:Latency}
+\end{figure*}
+
+\textbf{Latency.} Fig.~\ref{fig:Latency} shows where time is spent. Requesting float depth costs 175~ms per AirSim call against 63~ms for scene plus segmentation, so the perception loop refreshes depth at most every 0.3~s and reuses the last map in between; measured perception throughput during the recorded City run was a median of 1.9~FPS while the simulator was also being screen-captured. Command interpretation through Gemini took a median of 4.1~s (90th percentile 25~s, maximum 68~s), and 5 of 50 commands were never handled while the API returned HTTP~503 (overloaded) errors during recording. The rule-based parser handled every command in a median of 0.11~s, so both recorded missions use it; the Gemini path remains the default when the API is responsive.
+
 \subsection{Ablation Study}
 \enlargethispage{3.5\baselineskip}
 To isolate the contribution of each architectural component, we conduct an ablation study across all 24 scenarios, summarized in Table~\ref{tab:ablation}.
@@ -291,7 +328,7 @@ Table~\ref{tab:ablation} highlights component criticality. Removing APF causes c
 We presented an interactive language-guided autonomous drone navigation framework in Microsoft AirSim. By establishing a decoupled dual-loop architecture, our system bridges asynchronous cognitive reasoning (Gemini~1.5 at 0.5--1.0~Hz) with synchronous reactive flight kinematics (APF controller at 20--30~Hz). Our vectorized 3D pinhole back-projection engine achieves landmark grounding in 0.081~ms, while the prioritized dialogue queue guarantees emergency preemption within 18.4~ms. Simulations across 24 urban scenarios demonstrated a 92.4\% Success Rate and 0.79 SPL with zero collisions, establishing a practical foundation for human-interactive aerial robotics.
 
 \subsection{Limitations \& Future Work}
-The framework relies on metric depth sensor data, which can degrade under heavy atmospheric precipitation or reflective glass surfaces. Complex concave building geometries can also induce local minima, requiring tangent-bug perturbations. Future research will target physical sim-to-real transfer onto a PX4-based quadrotor with an onboard NVIDIA Jetson Orin module and decentralized multi-UAV swarm collaboration.
+The framework relies on metric depth sensor data, which can degrade under heavy atmospheric precipitation or reflective glass surfaces. Complex concave building geometries can also induce local minima, requiring tangent-bug perturbations. The recorded runs exposed further limitations: large buildings fragment into several memory entries of the same class, and a name such as ``blue building'' resolves to the most-observed entry, which is not always the one the operator means; the reactive APF only sees the forward camera, so straight-line transits at low cruise altitude can pin the vehicle against rooftops; perception throughput in the live simulator (2--6~FPS) is bounded by AirSim image transfer rather than detection; and the cloud language model adds seconds of latency and fails outright under provider overload. Future research will target physical sim-to-real transfer onto a PX4-based quadrotor with an onboard NVIDIA Jetson Orin module and decentralized multi-UAV swarm collaboration.
 
 % ================== DECLARATIONS ==================
 \section*{LLM Usage Declaration}

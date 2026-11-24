@@ -38,9 +38,9 @@ CITY = [
      "until": None, "min": 10, "timeout": 10, "speedup": 2.0},
 
     {"do": "chat",
-     "text": "actually, go back to the blue building",
-     "caption": "Operator changes their mind mid-flight: \"go back to the blue building\"",
-     "until": ("arrived", 8.0), "min": 4, "timeout": 75, "hold_after": 1, "speedup": 3.0},
+     "text": "no, go back to the blue building",
+     "caption": "Operator changes their mind mid-flight: \"no, go back to the blue building\"",
+     "until": ("arrived", 8.0), "min": 4, "timeout": 90, "hold_after": 1, "speedup": 3.0},
 
     {"do": "chat", "section": "Spatial memory",
      "text": "what landmarks have you seen so far?",
@@ -61,26 +61,31 @@ CITY = [
 NEIGHBORHOOD = [
     {"do": "takeoff", "section": "Takeoff",
      "caption": "Arm and climb to cruise altitude",
-     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 1, "speedup": 2.0},
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
 
     {"do": "chat", "section": "Language-guided navigation",
-     "text": "fly to the car",
-     "caption": "Operator: \"fly to the car\"",
-     "until": ("arrived", 5.0), "min": 4, "timeout": 75, "hold_after": 2, "speedup": 3.0},
+     "text": "fly to the traffic light",
+     "caption": "Operator: \"fly to the traffic light\"",
+     "until": ("arrived", 5.0), "min": 4, "timeout": 60, "hold_after": 2, "speedup": 2.0},
 
     {"do": "chat", "section": "Orbit inspection",
-     "text": "circle the car once",
-     "caption": "Operator: \"circle the car once\"",
-     "until": ("revolutions_ge", 1.0), "min": 5, "timeout": 100, "hold_after": 1, "speedup": 4.0},
+     "text": "circle the car once at 15m radius and 15m altitude",
+     "caption": "Operator: \"circle the car once at 15m radius and 15m altitude\"",
+     "until": ("revolutions_ge", 1.0), "min": 5, "timeout": 120, "hold_after": 1, "speedup": 4.0},
 
     {"do": "chat", "section": "Spatial memory",
      "text": "what have you seen so far?",
      "caption": "Operator queries the 3D landmark memory",
-     "until": None, "min": 6, "timeout": 6, "speedup": 1.0},
+     "until": None, "min": 8, "timeout": 8, "speedup": 1.0},
 
-    {"do": "land", "section": "Landing",
-     "caption": "Landing",
-     "until": ("landed", 0.6), "min": 3, "timeout": 60, "hold_after": 1, "speedup": 3.0},
+    {"do": "chat", "section": "Descend and land",
+     "text": "descend to 3 metres",
+     "caption": "Operator: \"descend to 3 metres\"",
+     "until": ("altitude_near", 5.0, 1.0), "min": 2, "timeout": 30, "hold_after": 1, "speedup": 2.0},
+
+    {"do": "land",
+     "caption": "Operator: land",
+     "until": ("landed", 0.8), "min": 3, "timeout": 40, "hold_after": 2, "speedup": 2.0},
 ]
 
 # Short probe used during rehearsal: take off, look around, report what memory holds.

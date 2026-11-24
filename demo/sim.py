@@ -62,7 +62,7 @@ def down():
     time.sleep(2)
 
 
-def up(env: str, settle: float):
+def up(env: str, settle: float, parser: str = "gemini"):
     cfg = ENVS[env]
     down()
     os.makedirs(LOGS, exist_ok=True)
@@ -78,7 +78,7 @@ def up(env: str, settle: float):
     log = open(os.path.join(LOGS, f"stack_{env}.log"), "w", encoding="utf-8")
     env_vars = dict(os.environ, PYTHONUNBUFFERED="1")
     subprocess.Popen([sys.executable, "-m", "realtime_citynav.main", "--airsim-ip", "127.0.0.1",
-                      "--env", env, "--engine", cfg["engine"]],
+                      "--env", env, "--engine", cfg["engine"]] + (["--no-llm"] if parser == "rules" else []),
                      cwd=REPO, stdout=log, stderr=subprocess.STDOUT, env=env_vars,
                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
     t0 = time.time()
@@ -92,7 +92,7 @@ def up(env: str, settle: float):
             sys.exit("[sim] stack did not come up; see " + log.name)
         time.sleep(1)
     time.sleep(4)  # first perception frames
-    print(f"[sim] {env} ready (sim + stack) in {time.time() - t0:.0f}s")
+    print(f"[sim] {env} ready (sim + stack, parser={parser}) in {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":
@@ -100,5 +100,6 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["up", "down"])
     ap.add_argument("--env", default="city", choices=sorted(ENVS))
     ap.add_argument("--settle", type=float, default=8.0)
+    ap.add_argument("--parser", default="gemini", choices=["gemini", "rules"])
     a = ap.parse_args()
-    down() if a.cmd == "down" else up(a.env, a.settle)
+    down() if a.cmd == "down" else up(a.env, a.settle, a.parser)
