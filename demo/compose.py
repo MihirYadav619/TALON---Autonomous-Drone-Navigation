@@ -51,7 +51,7 @@ F_BADGE = font("segoeuib.ttf", 30)
 ACCENT = (64, 200, 255)
 WHITE = (240, 244, 248)
 DIM = (160, 170, 182)
-PANEL = (12, 16, 22, 190)
+PANEL = (12, 16, 22, 238)
 
 # Replies worth surfacing as captions; cadence / obstacle chatter is left out.
 REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
@@ -242,7 +242,9 @@ def render_frame(base, feed, take, t, cue, speed, section_alpha, env_label):
     fw, fh = 480, 360
     fx, fy = W - fw - 30, H - fh - 150
     rounded(d, (fx - 8, fy - 40, fx + fw + 8, fy + fh + 8), PANEL)
-    d.text((fx + 4, fy - 36), "Onboard perception (AirSim segmentation + depth)", font=F_SMALL, fill=DIM)
+    engine = {"segmentation": "AirSim ground-truth segmentation + depth",
+              "coco": "YOLOv8n (COCO) + depth"}.get(tel.get("perception_engine"), "perception + depth")
+    d.text((fx + 4, fy - 36), f"Onboard perception ({engine})", font=F_SMALL, fill=DIM)
 
     # speed badge
     if speed > 1.01:
