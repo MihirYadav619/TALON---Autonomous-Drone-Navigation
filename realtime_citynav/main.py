@@ -170,7 +170,65 @@ class CityNavOrchestrator:
                                    self.config.airsim.fov_degrees, self.CAMERA_PITCH_DEG)
         self.tasks = VisualTaskManager(self)
         self.DEPTH_REFRESH_SEC = 0.0           # 160x90 depth is cheap; keep it in step with the image
+        # The browser feed gets its own scene-only stream (~2x the perception rate): AirSim
+        # serves a second client in parallel, and the overlay is re-drawn for each frame's pose.
+        try:
+            self._display_client = airsim.MultirotorClient(ip=self.config.airsim.ip, port=self.config.airsim.port)
+            self._display_client.confirmConnection()
+            self._display_active = True
+            threading.Thread(target=self._display_loop, daemon=True).start()
+        except Exception as e:
+            print(f"[Orchestrator] Display stream disabled ({e}); feed follows perception rate.")
+            self._display_active = False
         print(f"[Orchestrator] Visual tasks enabled ({n} semantic class patterns, camera pitch {self.CAMERA_PITCH_DEG:.0f} deg).")
+
+    def _compose_overlay(self, rgb, pose, depth, shown):
+        """Detection boxes, numbered roofs and the heading tape on top of a camera frame."""
+        annotated = self.semantic.annotate(rgb, shown or [], target_track=self.tasks.target_id)
+        try:
+            houses = self.tasks.house_overlay()
+            self.semantic.draw_house_numbers(annotated, houses, pose, depth)
+            marks = [(h["bearing"], str(h["num"]), (0, 220, 120) if h["target"] else (0, 200, 255))
+                     for h in sorted(houses, key=lambda h: h["dist"])[:12]]
+            tb = self.tasks.telemetry().get("target_bearing")
+            if tb is not None:
+                marks.append((tb, "T", (0, 255, 0)))
+            self.semantic.draw_heading_tape(annotated, pose[3], marks)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        return annotated
+
+    def _display_loop(self):
+        """Scene-only frames for the browser, overlay drawn at each frame's own camera pose."""
+        cam = self.config.airsim.camera_name
+        req = [airsim.ImageRequest(cam, airsim.ImageType.Scene, False, False)]
+        while not self.running:          # started during setup, before the stack is running
+            time.sleep(0.1)
+        while self.running:
+            try:
+                r = self._display_client.simGetImages(req, vehicle_name=self.flight.vehicle_name)
+                if not r or not r[0].image_data_uint8:
+                    time.sleep(0.05)
+                    continue
+                a = np.frombuffer(r[0].image_data_uint8, np.uint8)
+                rgb = a.reshape(r[0].height, r[0].width, -1)[:, :, :3]
+                cp, q = r[0].camera_position, r[0].camera_orientation
+                yaw = airsim.to_eularian_angles(q)[2]
+                pose = (cp.x_val, cp.y_val, cp.z_val, yaw)
+                with self._frame_lock:
+                    depth, shown = self._latest_depth, list(self._latest_detections or [])
+                annotated = self._compose_overlay(rgb, pose, depth, shown)
+                with self._frame_lock:
+                    self._latest_annotated = annotated
+                self._display_fps = 0.9 * getattr(self, "_display_fps", 0.0) + 0.1 / max(
+                    time.time() - getattr(self, "_display_t", 0.0), 1e-3)
+                self._display_t = time.time()
+            except Exception as e:
+                import traceback
+                self._display_err = traceback.format_exc()[-600:]
+                print(f"[DisplayLoop] {e}", flush=True)
+                time.sleep(0.5)
 
     def start_mission(self, instruction: str) -> List[str]:
         """Initiate autonomous flight mission based on natural language instruction."""
@@ -708,22 +766,14 @@ class CityNavOrchestrator:
                     self.tasks.fail(f"Internal error while running the task ({type(e).__name__}); holding position.")
                 tgt_is_tree = bool(self.tasks.spec and self.tasks.spec.obj == "tree")
                 shown = [d for d in dets if d["name"] != "tree" or tgt_is_tree]
-                annotated = self.semantic.annotate(rgb, shown, target_track=self.tasks.target_id)
-                try:
-                    houses = self.tasks.house_overlay()
-                    self.semantic.draw_house_numbers(annotated, houses, pose, depth)
-                    marks = [(h["bearing"], str(h["num"]), (0, 220, 120) if h["target"] else (0, 200, 255))
-                             for h in sorted(houses, key=lambda h: h["dist"])[:12]]
-                    tb = self.tasks.telemetry().get("target_bearing")
-                    if tb is not None:
-                        marks.append((tb, "T", (0, 255, 0)))
-                    self.semantic.draw_heading_tape(annotated, pose[3], marks)
-                except Exception:
-                    import traceback
-                    traceback.print_exc()
+                annotated = None
+                if not getattr(self, "_display_active", False):
+                    annotated = self._compose_overlay(rgb, pose, depth, shown)
                 with self._frame_lock:
                     self._latest_rgb, self._latest_depth = rgb, depth
-                    self._latest_annotated, self._latest_detections = annotated, shown
+                    self._latest_detections = shown
+                    if annotated is not None:
+                        self._latest_annotated = annotated
                 self.perception.last_fps = 0.9 * getattr(self.perception, "last_fps", 0.0) +                     0.1 * (1.0 / max(time.perf_counter() - t0, 1e-3))
                 time.sleep(max(0.002, 0.033 - (time.perf_counter() - t0)))
                 continue
@@ -1292,6 +1342,8 @@ class CityNavOrchestrator:
             "avoidance_direction": self.flight.last_avoidance_direction,
             "fps": round(self.perception.last_fps, 1),
             "task": self.tasks.telemetry() if self.tasks is not None else None,
+            "display_fps": round(getattr(self, "_display_fps", 0.0), 1),
+            "display_err": getattr(self, "_display_err", None),
             "control_hz": round(1.0 / max(getattr(self.flight, "cmd_period_ema", 0.05), 1e-3), 1),
             "control_gap_max_ms": round(1000 * getattr(self.flight, "cmd_gap_max", 0.0)),
             "perception_latency_ms": round(self.perception.last_inference_latency_ms, 1),

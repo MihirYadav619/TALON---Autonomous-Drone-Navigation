@@ -248,6 +248,12 @@ def create_app(system_orchestrator=None):
             else:
                 instruction = "Fly to the fountain, then pass the red building, and navigate to the tower"
 
+        if app.orchestrator is not None and getattr(app.orchestrator, "tasks", None) is not None:
+            # Neighborhood: the route box takes the same commands as the chat box
+            app.orchestrator.dialogue.queue_user_message(instruction)
+            app.orchestrator.narrator.emit_event("OPERATOR_INPUT", f"Operator: \"{instruction}\"",
+                                                 {"raw_message": instruction})
+            return jsonify({"status": "queued", "instruction": instruction, "subgoals": []})
         if app.orchestrator is not None:
             subgoals = app.orchestrator.start_mission(instruction)
             return jsonify({"status": "started", "instruction": instruction, "subgoals": subgoals})

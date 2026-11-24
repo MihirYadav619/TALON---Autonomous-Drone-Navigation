@@ -327,9 +327,9 @@ class SemanticNH:
             x1, y1, x2, y2 = d["bbox"]
             active = target_track is not None and d.get("track_id") == target_track
             col = (0, 255, 128) if active else (255, 180, 0)
-            cv2.rectangle(img, (x1, y1), (x2, y2), col, 3 if active else 1)
             if d["name"] == "house" and not active:
                 continue                     # houses are marked by their roof number instead
+            cv2.rectangle(img, (x1, y1), (x2, y2), col, 3 if active else 1)
             label = f"{d.get('label', d['name'])} {d['distance']:.0f}m"
             if active:
                 label = "TARGET " + label

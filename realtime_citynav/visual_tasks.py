@@ -62,7 +62,8 @@ ACTIONS = [  # (regex, action) - first match wins; order matters
     (r"\b(go|move|fly|navigate|head|proceed|approach|travel)\b.*\b(to|towards|toward|near)\b|\bapproach\b", "goto"),
     (r"^\s*land\b|\bland (now|here|the drone)\b", "land_here"),
     (r"\b(survey|map the|number the|scan the (area|neighbou?rhood|houses))\b", "survey"),
-    (r"\b(climb|ascend|rise|descend|go up|go down|altitude)\b", "altitude"),
+    (r"\b(climb|ascend|rise|descend|go up|go down|move up|move down|fly up|fly down|altitude|height|higher|lower)\b", "altitude"),
+    (r"\b(launch|take ?off|lift ?off|get airborne)\b", "takeoff"),
     (r"\b(what|which|list|tell me|do you see|can you see|have you seen)\b", "query"),
 ]
 
@@ -200,7 +201,24 @@ def parse_command(text: str) -> Optional[TaskSpec]:
         action = "goto"                      # "the red car", "red car please"
     if action is None:
         return None
+    # "go 40 above", "launch and go 40 up", "go above 30 m": a height, not an object
+    alt_word = re.search(r"\b(up|above|high|higher|lower|down|altitude|height|climb|ascend|descend|launch|take ?off|airborne)\b", t)
+    bare = re.search(r"\b(\d{1,3}(?:\.\d+)?)\b(?!\s*(?:deg|degs|degree|degrees)\b)", t)
+    if not alt_word and re.search(r"\b(go|fly|move|climb)\b.*\b\d+(?:\.\d+)?\s*(m|metre|metres|meter|meters)\b", t):
+        alt_word = True                     # "go to 40 m"
+    if not obj and not unsupported and number is None and alt_word and bare and \
+            action in (None, "goto", "fly_over", "hover_over", "takeoff", "altitude"):
+        action = "altitude"
     spec = TaskSpec(action=action, obj=obj, unsupported=unsupported, raw=text, number=number, bearing=bearing)
+    if action in ("altitude", "takeoff"):
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t) or bare
+        if m:
+            spec.altitude = float(m.group(1))
+            if re.search(r"\b(by|more|higher|further)\b", t) and not re.search(r"\bto\b", t):
+                spec.distance = spec.altitude       # relative change ("up by 10", "10 m higher")
+        if re.search(r"\b(lower|down|descend)\b", t) and spec.distance is not None:
+            spec.distance = -spec.distance
+        return spec
     if action == "survey":
         m = re.search(r"(\d+(?:\.\d+)?)\s*(m|metre|metres|meter|meters)\b", t)
         spec.obj, spec.number, spec.altitude = None, None, float(m.group(1)) if m else None
@@ -607,13 +625,24 @@ class VisualTaskManager:
             if spec.action == "land_here":
                 self._land("Landing here.")
                 return
-            if spec.action == "altitude":
+            if spec.action in ("altitude", "takeoff"):
+                was_flying = fl.is_in_air
+                if not was_flying:
+                    fl.takeoff(altitude=self.o.config.flight.takeoff_altitude)
                 if spec.altitude is not None:
+                    alt = spec.altitude if spec.distance is None else -self._pose()[2] + spec.distance
+                    alt = float(np.clip(alt, 3.0, 120.0))
                     fl.hover()
-                    fl.set_altitude(spec.altitude)
-                    self.o.flight_mode = "HOVERING"
-                    self._set_state("DONE")
-                    self._say("TASK_ALTITUDE", f"Changing altitude to {spec.altitude:.0f} m.")
+                    fl.set_altitude(alt)
+                    verb = "climbing" if alt > -self._pose()[2] else "descending"
+                    self._say("TASK_ALTITUDE", ("Taking off; " if not was_flying else "") + f"{verb} to {alt:.0f} m.")
+                elif was_flying:
+                    self._say("TASK_ALTITUDE", f"Already flying at {-self._pose()[2]:.0f} m.")
+                else:
+                    fl.hover()
+                    self._say("TASK_ALTITUDE", f"Took off; holding {-self._pose()[2]:.0f} m.")
+                self.o.flight_mode = "HOVERING"
+                self._set_state("DONE")
                 return
             if spec.action == "query":
                 self._set_state("DONE")
