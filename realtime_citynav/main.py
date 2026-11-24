@@ -169,6 +169,16 @@ class CityNavOrchestrator:
         self.semantic = SemanticNH(self.config.airsim.image_width, self.config.airsim.image_height,
                                    self.config.airsim.fov_degrees, self.CAMERA_PITCH_DEG)
         self.tasks = VisualTaskManager(self)
+        # zoom gimbal that reads the house-number tags painted on roofs
+        try:
+            from realtime_citynav.roof_numbers import RoofReader
+            rc = airsim.MultirotorClient(ip=self.config.airsim.ip, port=self.config.airsim.port)
+            rc.confirmConnection()
+            self.tasks.reader = RoofReader(rc, self.tasks.houses, self.flight.vehicle_name)
+            self.tasks.reader.priority = self.tasks.read_first
+            self.tasks.reader.start()
+        except Exception as e:
+            print(f"[Orchestrator] Roof-number reader disabled ({e}).")
         self.DEPTH_REFRESH_SEC = 0.0           # 160x90 depth is cheap; keep it in step with the image
         # The browser feed gets its own scene-only stream (~2x the perception rate): AirSim
         # serves a second client in parallel, and the overlay is re-drawn for each frame's pose.
@@ -189,11 +199,18 @@ class CityNavOrchestrator:
             houses = self.tasks.house_overlay()
             self.semantic.draw_house_numbers(annotated, houses, pose, depth)
             marks = [(h["bearing"], str(h["num"]), (0, 220, 120) if h["target"] else (0, 200, 255))
-                     for h in sorted(houses, key=lambda h: h["dist"])[:12]]
+                     for h in sorted(houses, key=lambda h: h["dist"]) if h["num"] is not None][:12]
             tb = self.tasks.telemetry().get("target_bearing")
             if tb is not None:
                 marks.append((tb, "T", (0, 255, 0)))
             self.semantic.draw_heading_tape(annotated, pose[3], marks)
+            rd = getattr(self.tasks, "reader", None)
+            if rd is not None and rd.last_view is not None:      # zoom camera picture-in-picture
+                H, W = annotated.shape[:2]
+                pw, ph = W // 4, H // 4
+                pip = cv2.resize(rd.last_view, (pw, ph), interpolation=cv2.INTER_AREA)
+                annotated[H - ph - 6:H - 6, W - pw - 6:W - 6] = pip
+                cv2.rectangle(annotated, (W - pw - 7, H - ph - 7), (W - 6, H - 6), (0, 255, 255), 1)
         except Exception:
             import traceback
             traceback.print_exc()

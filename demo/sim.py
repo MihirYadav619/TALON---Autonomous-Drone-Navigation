@@ -62,7 +62,7 @@ def down():
     time.sleep(2)
 
 
-def up(env: str, settle: float, parser: str = "gemini"):
+def up(env: str, settle: float, parser: str = "gemini", paint: bool = True):
     cfg = ENVS[env]
     down()
     os.makedirs(LOGS, exist_ok=True)
@@ -75,6 +75,11 @@ def up(env: str, settle: float, parser: str = "gemini"):
             sys.exit("[sim] AirSim RPC port never opened")
         time.sleep(1)
     time.sleep(settle)  # let the level finish streaming in
+    if env == "neighborhood" and paint:
+        # scene set-up: house numbers painted on the roofs (the drone reads them with its camera)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "paint_house_numbers.py")],
+                           capture_output=True, text=True, timeout=300)
+        print((r.stdout.strip().splitlines() or ["[paint] no output"])[-1])
     log = open(os.path.join(LOGS, f"stack_{env}.log"), "w", encoding="utf-8")
     env_vars = dict(os.environ, PYTHONUNBUFFERED="1")
     subprocess.Popen([sys.executable, "-m", "realtime_citynav.main", "--airsim-ip", "127.0.0.1",
@@ -100,6 +105,7 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["up", "down"])
     ap.add_argument("--env", default="city", choices=sorted(ENVS))
     ap.add_argument("--settle", type=float, default=8.0)
+    ap.add_argument("--no-paint", action="store_true", help="NH: do not paint house numbers on roofs")
     ap.add_argument("--parser", default="gemini", choices=["gemini", "rules"])
     a = ap.parse_args()
-    down() if a.cmd == "down" else up(a.env, a.settle, a.parser)
+    down() if a.cmd == "down" else up(a.env, a.settle, a.parser, not a.no_paint)

@@ -248,6 +248,11 @@ class SemanticNH:
                 dz = float(depth[min(int(v * dh / H), dh - 1), min(int(u * dw / W), dw - 1)])
                 if np.isfinite(dz) and dz < z - 6.0:
                     continue                                       # roof hidden by a tree / nearer house
+            if h["num"] is None:              # mapped, number not read yet: small grey "?"
+                cv2.circle(img, (int(u), int(v)), 8, (90, 90, 90), -1, cv2.LINE_AA)
+                cv2.putText(img, "?", (int(u) - 4, int(v) + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                            (230, 230, 230), 1, cv2.LINE_AA)
+                continue
             r = int(np.clip(260.0 / max(z, 1.0), 9, 18))
             target = h.get("target")
             fill = (0, 220, 120) if target else (20, 20, 20)

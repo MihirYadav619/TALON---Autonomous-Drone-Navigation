@@ -355,6 +355,35 @@ class HouseMap:
             np.add.at(self.zsum, (ij[:, 0], ij[:, 1]), z.astype(np.float32))
             np.add.at(self.zn, (ij[:, 0], ij[:, 1]), 1.0)
 
+    def blob_at(self, xy, radius: float = 0.0) -> Optional[int]:
+        """Blob (house) id at a world point, looking up to `radius` metres around it."""
+        ij, ok = self._cells(np.asarray(xy, float)[None, :2])
+        if not ok[0]:
+            return None
+        i, j = ij[0]
+        k = int(math.ceil(radius / self.RES))
+        win = self.labels[max(i - k, 0):i + k + 1, max(j - k, 0):j + k + 1]
+        if not win.any():
+            return None
+        vals, cnt = np.unique(win[win > 0], return_counts=True)
+        b = int(vals[np.argmax(cnt)])
+        return self.alias.get(b, b)
+
+    def vote_number(self, bid: int, num: int) -> None:
+        """A house-number tag read on this roof. The number is accepted after 2 agreeing reads."""
+        t = self.get(bid)
+        if t is None:
+            return
+        t.num_votes[num] += 1
+        top, n = t.num_votes.most_common(1)[0]
+        if n >= 2 and n >= 0.6 * sum(t.num_votes.values()):
+            t.num = top
+
+    def by_number(self, num: int) -> Optional[Track]:
+        """The house whose roof was read as `num` (most votes if a split roof reads twice)."""
+        c = [t for t in self.tracks() if t.num == num]
+        return max(c, key=lambda t: t.num_votes[num]) if c else None
+
     def number_at(self, xy) -> Optional[int]:
         ij, ok = self._cells(np.asarray(xy, float)[None, :2])
         if not ok[0]:
@@ -401,6 +430,8 @@ class HouseMap:
                 num = min(olds)
                 for o in olds - {num}:
                     self.alias[o] = num
+                    if o in self.houses and num in self.houses:      # merged blobs keep their reads
+                        self.houses[num].num_votes.update(self.houses[o].num_votes)
             else:
                 num = self._next
                 self._next += 1
@@ -411,7 +442,9 @@ class HouseMap:
             t = self.houses.get(num)
             if t is None:
                 t = Track(self.TID_BASE + num, "house", np.array([pos[0], pos[1], roof_z]), roof_z)
-                t.num = num
+                t.bid = num                 # internal blob id
+                t.num = None                # house number, once read from the roof by the camera
+                t.num_votes = Counter()
                 self.houses[num] = t
             t.pos = np.array([pos[0], pos[1], roof_z])
             t.top_z = roof_z
@@ -571,6 +604,11 @@ class VisualTaskManager:
     def _pose(self):
         return self.o.flight.get_pose()
 
+    def read_first(self, t: Track) -> bool:
+        """Zoom-reader priority: while looking for a house number, read unread roofs first."""
+        return bool(self.spec is not None and self.spec.number is not None and self.state == "SEARCH"
+                    and t.num is None)
+
     def _tracks(self, min_obs: int = 2) -> List[Track]:
         return self.tracker.snapshot(min_obs) + self.houses.tracks()
 
@@ -586,7 +624,7 @@ class VisualTaskManager:
         x, y, _, _ = self._pose()
         out = []
         for t in self.houses.tracks():
-            out.append({"num": t.num, "pos": t.pos.copy(), "top_z": t.top_z,
+            out.append({"num": t.num, "bid": t.bid, "pos": t.pos.copy(), "top_z": t.top_z,
                         "bearing": math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360,
                         "dist": math.hypot(t.pos[0] - x, t.pos[1] - y),
                         "colour": t.colour, "target": t.tid == self.target_id})
@@ -600,7 +638,7 @@ class VisualTaskManager:
             tb = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
         elif self.goal is not None and self.state == "MOVE":
             tb = math.degrees(math.atan2(self.goal[1] - y, self.goal[0] - x)) % 360
-        houses = sorted(self.house_overlay(), key=lambda h: h["num"])
+        houses = sorted((h for h in self.house_overlay() if h["num"] is not None), key=lambda h: h["num"])
         return {"state": self.state, "action": self.spec.action if self.spec else None,
                 "target": self.spec.describe() if self.spec else None, "detail": self.detail,
                 "target_pos": [round(float(v), 1) for v in t.pos] if t else None,
@@ -691,14 +729,13 @@ class VisualTaskManager:
                                           f"and number the houses.")
                 return
             self._say("TASK_STARTED", f"Task: {spec.action.replace('_', ' ')} → {spec.describe()}.")
-            if spec.number is not None and self.houses.get(spec.number) is None:
-                known = sorted(t.num for t in self.houses.tracks())
-                self._set_state("FAILED")
-                fl.hover()
-                self.o.flight_mode = "HOVERING"
-                self._say("TASK_FAILED", f"I haven't seen a house #{spec.number} yet "
-                          f"({'numbered so far: ' + ', '.join(map(str, known)) if known else 'no houses numbered yet'}). "
-                          f"Try 'survey the area' first.")
+            if spec.number is not None and self.houses.by_number(spec.number) is None:
+                known = sorted({t.num for t in self.houses.tracks() if t.num is not None})
+                self._set_state("SEARCH")
+                fl.set_target(None)
+                self._say("TARGET_SEARCH", f"I haven't read a house #{spec.number} yet "
+                          f"({'read so far: ' + ', '.join(map(str, known)) if known else 'none read yet'}); "
+                          f"turning around and reading roof numbers with the zoom camera.")
                 return
             self._try_select(first=True)
 
@@ -756,8 +793,9 @@ class VisualTaskManager:
                 return
             if self.state == "SURVEY":
                 if self.o.flight.search_exhausted:
-                    self._finish(f"Survey done: {len(self.houses.tracks())} houses numbered. "
-                                 f"Say e.g. 'hover over house 3'.")
+                    read = sorted({t.num for t in self.houses.tracks() if t.num is not None})
+                    self._finish(f"Survey done: {len(self.houses.tracks())} houses mapped, house numbers read on "
+                                 f"{len(read)} roofs ({', '.join(map(str, read)) or 'none yet'}).")
                 return
             if self.state == "SEARCH":
                 if self._try_select():
@@ -987,7 +1025,7 @@ class VisualTaskManager:
             u, v = px(t.pos[0], t.pos[1])
             cv2.circle(img, (u, v), 11, (20, 20, 20), -1)
             cv2.circle(img, (u, v), 11, (0, 200, 255), 2)
-            txt = str(t.num)
+            txt = str(t.num) if t.num is not None else "?"
             (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)
             cv2.putText(img, txt, (u - tw // 2, v + th // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
         x, y, _, yaw = self._pose()
