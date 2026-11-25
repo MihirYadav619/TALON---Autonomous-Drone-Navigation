@@ -269,3 +269,16 @@ NH_ROOFS2 = [
     C("land on house 4", timeout=300),
 ]
 SCENARIOS["nh_roofs2"] = NH_ROOFS2
+
+# short 2-example clip: hover over the red car, then land on a house roof
+NH_SHORT = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    {"do": "chat", "section": "Example 1: hover over an object", "text": "move and hover over the red car",
+     "caption": "Operator: \"move and hover over the red car\"", "until": ("task_done",), "min": 3,
+     "timeout": 150, "hold_after": 4, "speedup": 3.0},
+    {"do": "chat", "section": "Example 2: land on a house", "text": "land on the nearest house",
+     "caption": "Operator: \"land on the nearest house\"", "until": ("task_done",), "min": 3,
+     "timeout": 200, "hold_after": 4, "speedup": 3.0},
+]
+SCENARIOS["nh_short"] = NH_SHORT
