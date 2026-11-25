@@ -1,4 +1,4 @@
-# TALON demo branch — handoff (25 Nov 2026)
+# TALON demo branch — handoff (25 Nov 2026, evening)
 
 Worktree: `C:\Users\rakes\Downloads\AR511\TALON-demo`, branch `demo/video` (local only, not pushed).
 Antigravity's folder `..\TALON` (branch `feat/voice-commands`) was not touched, except that its
@@ -11,7 +11,8 @@ Python for everything: `C:\Users\rakes\Downloads\AR511\TALON\.venv\Scripts\pytho
 
 ```
 cd C:\Users\rakes\Downloads\AR511\TALON-demo
-PY demo/sim.py up --env neighborhood --parser rules --settle 12   # starts AirSimNH + stack
+PY demo/sim.py up --env neighborhood --parser gemini --settle 12  # AirSimNH + roof numbers + stack (LLM commands)
+PY demo/sim.py up --env neighborhood --parser rules --settle 12   # same, rule parser only (offline)
 start http://localhost:5000                                       # cockpit
 PY demo/sim.py down                                               # stop both
 ```
@@ -45,6 +46,11 @@ PY demo/compose.py  --take "...\runs\X:Neighborhood" --out ..\demo_output\demo.m
 `director` grades each take GOOD/BAD; `demo/pitch_probe.py` + `pitch_stats.py` measure wobble.
 Scenarios: `nh_full` (all demo phrases), `nh_houses` (survey + house numbers + headings + roof
 landing), `nh_land`, `nh_hover`. `GET /api/map.png` = top-down roof/canopy map the camera built.
+
+**Full list of supported prompts: `demo/PROMPTS.md`.** Commands go through Gemini
+(`realtime_citynav/llm_command.py`, language -> JSON plan) with the rule parser
+(`visual_tasks.parse_plan`) as fallback. House numbers are painted on roofs at start-up
+(`demo/paint_house_numbers.py`) and read by a zoom camera (`realtime_citynav/roof_numbers.py`).
 
 ## 2. What is done (all live-tested in AirSim)
 
