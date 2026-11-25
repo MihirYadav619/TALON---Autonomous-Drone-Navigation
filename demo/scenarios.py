@@ -282,3 +282,13 @@ NH_SHORT = [
      "timeout": 200, "hold_after": 4, "speedup": 3.0},
 ]
 SCENARIOS["nh_short"] = NH_SHORT
+
+# house numbers given by the drone itself (no paint on the roofs): survey, then move by those numbers
+NH_CAMNUM = [
+    C("take off and climb to 30 meters", timeout=60),
+    C("survey the area", timeout=120),
+    C("which house numbers do you have?", until=None, timeout=5),
+    C("hover over house 3", timeout=150),
+    C("land on house 2", timeout=200),
+]
+SCENARIOS["nh_camnum"] = NH_CAMNUM

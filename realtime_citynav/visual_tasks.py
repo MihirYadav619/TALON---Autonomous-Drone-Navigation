@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import os
 import re
 import threading
 import time
@@ -541,6 +542,10 @@ class HouseMap:
         # independent of how the roof blobs are cut: two touching houses stay two numbers
         self.tag_pts: Dict[int, List[np.ndarray]] = {}
         self.num_tracks: Dict[int, Track] = {}
+        # "camera" (default): the drone numbers each house itself, in the order it maps them.
+        # "roof": numbers painted on the roofs, read by the zoom camera (demo/sim.py --paint).
+        self.camera_numbers = os.environ.get("TALON_HOUSE_NUMBERS", "camera").lower() != "roof"
+        self._disp = 1                                       # next number the drone hands out
         self._next = 1
         self._t_rebuild = 0.0
         self._lock = threading.Lock()
@@ -638,11 +643,19 @@ class HouseMap:
             t.colours = b.colours
 
     def by_number(self, num: int) -> Optional[Track]:
-        """Where the tags reading `num` are (needs 2 agreeing reads)."""
+        """camera mode: the house the drone gave number `num`; roof mode: where the tags reading
+        `num` are (needs 2 agreeing reads)."""
+        if self.camera_numbers:
+            return next((t for t in self.tracks() if t.num == num), None)
         return self.num_tracks.get(num)
 
     def number_tracks(self) -> List[Track]:
-        return list(self.num_tracks.values())
+        return [] if self.camera_numbers else list(self.num_tracks.values())
+
+    def numbered(self) -> List[int]:
+        if self.camera_numbers:
+            return sorted(t.num for t in self.tracks() if t.num is not None)
+        return sorted(self.num_tracks)
 
     def number_at(self, xy) -> Optional[int]:
         ij, ok = self._cells(np.asarray(xy, float)[None, :2])
@@ -692,6 +705,10 @@ class HouseMap:
                     self.alias[o] = num
                     if o in self.houses and num in self.houses:      # merged blobs keep their reads
                         self.houses[num].num_votes.update(self.houses[o].num_votes)
+                        if self.camera_numbers:                      # ... and the earliest number given
+                            ns = [n for n in (self.houses[num].num, self.houses[o].num) if n is not None]
+                            self.houses[num].num = min(ns) if ns else None
+                            self.houses[o].num = None
             else:
                 num = self._next
                 self._next += 1
@@ -703,14 +720,18 @@ class HouseMap:
             if t is None:
                 t = Track(self.TID_BASE + num, "house", np.array([pos[0], pos[1], roof_z]), roof_z)
                 t.bid = num                 # internal blob id
-                t.num = None                # house number, once read from the roof by the camera
+                t.num = None                # house number (given by the drone, or read from the roof)
                 t.num_votes = Counter()
+                t.first_seen = now
                 self.houses[num] = t
             t.pos = np.array([pos[0], pos[1], roof_z])
             t.top_z = roof_z
             t.footprint = float(w + h) / 2.0 * self.RES
             t.n = max(t.n, int(area))
             t.last_seen = now
+            if self.camera_numbers and t.num is None and now - getattr(t, "first_seen", now) >= 2.0:
+                t.num = self._disp          # mapped for 2 s: the drone numbers it (1, 2, 3, ...)
+                self._disp += 1
             new_labels[win][sel] = num
         self.labels = new_labels
 
@@ -774,6 +795,17 @@ def tree_clearance(tracks: List[Track], xy, min_top_alt: float = 0.0) -> float:
     d = [math.hypot(t.pos[0] - xy[0], t.pos[1] - xy[1]) for t in tracks
          if t.cls == "tree" and -t.top_z > min_top_alt]
     return min(d) if d else float("inf")
+
+
+def _ranges(nums) -> str:
+    """[1, 2, 3, 5, 7, 8] -> '1-3, 5, 7-8'"""
+    nums, out = sorted(set(nums)), []
+    for n in nums:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(f"{a}" if a == b else f"{a}-{b}" for a, b in out)
 
 
 def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optional["CanopyMap"] = None) -> Optional[Track]:
@@ -917,7 +949,7 @@ class VisualTaskManager:
         nums = self.houses.number_tracks()
         read_blobs = {t.bid for t in nums if t.bid is not None}
         for t in nums + [b for b in self.houses.tracks() if b.bid not in read_blobs]:
-            if t.tid < HouseMap.NUM_TID:
+            if t.tid < HouseMap.NUM_TID and not self.houses.camera_numbers:
                 t.num = None if t.bid not in read_blobs else t.num   # a blob's own number: only via tags
             out.append({"num": t.num, "bid": t.bid, "pos": t.pos.copy(), "top_z": t.top_z,
                         "bearing": math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360,
@@ -1130,12 +1162,17 @@ class VisualTaskManager:
                 return
             self._say("TASK_STARTED", f"Task: {spec.action.replace('_', ' ')} → {spec.describe()}.")
             if spec.number is not None and self.houses.by_number(spec.number) is None:
-                known = sorted({t.num for t in self.houses.tracks() if t.num is not None})
+                known = self.houses.numbered()
                 self._set_state("SEARCH")
                 fl.set_target(None)
-                self._say("TARGET_SEARCH", f"I haven't read a house #{spec.number} yet "
-                          f"({'read so far: ' + ', '.join(map(str, known)) if known else 'none read yet'}); "
-                          f"turning around and reading roof numbers with the zoom camera.")
+                if self.houses.camera_numbers:
+                    self._say("TARGET_SEARCH", f"House #{spec.number} is not on my map yet "
+                              f"({'numbered so far: ' + _ranges(known) if known else 'no houses numbered yet'}); "
+                              f"turning around to map more houses.")
+                else:
+                    self._say("TARGET_SEARCH", f"I haven't read a house #{spec.number} yet "
+                              f"({'read so far: ' + ', '.join(map(str, known)) if known else 'none read yet'}); "
+                              f"turning around and reading roof numbers with the zoom camera.")
                 return
             self._try_select(first=True)
 
@@ -1216,9 +1253,13 @@ class VisualTaskManager:
                 return
             if self.state == "SURVEY":
                 if self.o.flight.search_exhausted:
-                    read = sorted({t.num for t in self.houses.tracks() if t.num is not None})
-                    self._finish(f"Survey done: {len(self.houses.tracks())} houses mapped, house numbers read on "
-                                 f"{len(read)} roofs ({', '.join(map(str, read)) or 'none yet'}).")
+                    read = self.houses.numbered()
+                    if self.houses.camera_numbers:
+                        self._finish(f"Survey done: {len(self.houses.tracks())} houses mapped and numbered "
+                                     f"({_ranges(read) or 'none yet'}). The numbers are shown on the roofs in the feed.")
+                    else:
+                        self._finish(f"Survey done: {len(self.houses.tracks())} houses mapped, house numbers read on "
+                                     f"{len(read)} roofs ({', '.join(map(str, read)) or 'none yet'}).")
                 return
             if self.state == "SEEK":
                 if self._try_select():
@@ -1239,8 +1280,14 @@ class VisualTaskManager:
                     self._set_state("FAILED")
                     self.o.flight.hover()
                     self.o.flight_mode = "HOVERING"
-                    self._say("TARGET_NOT_FOUND",
-                              f"Searched all around and could not see a {self.spec.describe()}. Holding position.")
+                    if self.spec.number is not None and self.houses.camera_numbers:
+                        known = self.houses.numbered()
+                        msg = (f"Looked all around: house #{self.spec.number} is not on my map yet "
+                               f"(numbered so far: {_ranges(known) or 'none'}). Pick one of those, or move me "
+                               f"somewhere new and say 'survey the area'. Holding position.")
+                    else:
+                        msg = f"Searched all around and could not see a {self.spec.describe()}. Holding position."
+                    self._say("TARGET_NOT_FOUND", msg)
                     self._abort_plan("target not found")
                 return
             self._update_motion()
@@ -1249,7 +1296,7 @@ class VisualTaskManager:
         """Looking for house #N: fly to a vantage point near the nearest roof whose number has not
         been read yet (up to 5 hops), so the zoom camera can read it."""
         hops = getattr(self, "_seek_hops", 0)
-        if hops >= 5:
+        if hops >= 5 or self.houses.camera_numbers:          # camera mode: no roof tags to read
             return False
         x, y, z, _ = self._pose()
         read = {n.bid for n in self.houses.number_tracks()}
@@ -1590,8 +1637,11 @@ class VisualTaskManager:
             return (f"Task: {task} ({self.state.lower()}); {self.detail or ''} Altitude {alt:.0f} m, "
                     f"heading {hdg:.0f}°, {len(self.houses.tracks())} houses mapped.").replace("  ", " ")
         if q == "houses":
-            read = sorted({t.num for t in self.houses.tracks() if t.num is not None})
+            read = self.houses.numbered()
             n = len(self.houses.tracks())
+            if self.houses.camera_numbers:
+                return (f"I've mapped and numbered {n} houses: {_ranges(read) or 'none yet'}. "
+                        f"The numbers are on the roofs in the camera feed.")
             return (f"I've mapped {n} houses and read the numbers on {len(read)} roofs: "
                     f"{', '.join(map(str, read)) if read else 'none yet'}.")
         if q == "house_number":
@@ -1600,6 +1650,10 @@ class VisualTaskManager:
             t = select_target(self.houses.tracks(), sp, ref)
             if t is None:
                 return "I don't see a house there yet."
+            if self.houses.camera_numbers:
+                if t.num is None:
+                    return f"There is a house {where_is(t)}; I'm still mapping it, so it has no number yet."
+                return f"That is house #{t.num}, {where_is(t)}."
             nt = [n for n in self.houses.number_tracks() if n.bid is not None and n.bid == t.bid]
             if not nt:
                 return f"There is a house {where_is(t)}, but I haven't read its roof number yet (zoom camera is on it)."

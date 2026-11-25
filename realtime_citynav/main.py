@@ -178,8 +178,11 @@ class CityNavOrchestrator:
                 print(f"[Orchestrator] Commands understood by {self.config.cognitive.model_name} (rule parser as fallback).")
             except Exception as e:
                 print(f"[Orchestrator] LLM command parser disabled ({e}); rule parser only.")
-        # zoom gimbal that reads the house-number tags painted on roofs
+        # zoom gimbal that reads the house-number tags painted on roofs (only when they are painted;
+        # by default the drone numbers the houses itself)
         try:
+            if self.tasks.houses.camera_numbers:
+                raise RuntimeError("house numbers are given by the drone (TALON_HOUSE_NUMBERS=camera)")
             from realtime_citynav.roof_numbers import RoofReader
             rc = airsim.MultirotorClient(ip=self.config.airsim.ip, port=self.config.airsim.port)
             rc.confirmConnection()

@@ -27,7 +27,7 @@ SYSTEM = f"""You translate a drone operator's command into a JSON flight plan fo
 flying over a suburban neighbourhood. The operator may write English, Hindi, Hinglish, with typos.
 
 The drone can only recognise these objects with its camera: {", ".join(OBJECTS)}.
-Houses have numbers painted on their roofs, which the drone reads with its zoom camera.
+Houses are numbered by the drone itself as its camera maps them; the numbers are shown on the roofs in the feed.
 Directions on the drone's heading tape: 0=N, 90=E, 180=S, 270=W (clockwise).
 
 Return ONLY JSON: {{"steps": [step, ...], "reply": "<one short sentence to the operator, in the operator's language>"}}
