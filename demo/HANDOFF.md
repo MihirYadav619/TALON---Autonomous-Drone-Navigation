@@ -49,8 +49,11 @@ landing), `nh_land`, `nh_hover`. `GET /api/map.png` = top-down roof/canopy map t
 
 **Full list of supported prompts: `demo/PROMPTS.md`.** Commands go through Gemini
 (`realtime_citynav/llm_command.py`, language -> JSON plan) with the rule parser
-(`visual_tasks.parse_plan`) as fallback. House numbers are painted on roofs at start-up
-(`demo/paint_house_numbers.py`) and read by a zoom camera (`realtime_citynav/roof_numbers.py`).
+(`visual_tasks.parse_plan`) as fallback. House numbers (default) are given by the drone itself:
+each house gets the next number (1, 2, 3, ...) once its camera has mapped it for 2 s, and the number
+is drawn on that roof in the feed (`HouseMap`, `TALON_HOUSE_NUMBERS=camera`). Optional alternative:
+`demo/sim.py up --env neighborhood --paint` paints numbers + ArUco tags on the roofs
+(`demo/paint_house_numbers.py`) and a zoom camera reads them (`realtime_citynav/roof_numbers.py`).
 
 ## 2. What is done (all live-tested in AirSim)
 

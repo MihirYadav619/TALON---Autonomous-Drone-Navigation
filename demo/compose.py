@@ -371,19 +371,27 @@ def main():
         "AR511 Autonomous Mobile Robotics  ·  IIT Mandi",
         "Dharmesh Sahu (B24033)  ·  Mihir Yadav (B24341)",
     ]), 4.0)
+    gemini = any("[Gemini]" in n.get("message", "") for tk in takes
+                 for n in jl(os.path.join(tk.path, "narrations.jsonl")))
+    parser_lines = (["Commands were understood by Gemini (language -> plan only),",
+                     "with TALON's rule-based parser as the fallback."] if gemini else
+                    ["Commands were interpreted by TALON's rule-based parser: the Gemini API was",
+                     "returning 503 (overloaded) errors during recording."])
     hold(card("How this video was made", [
         "Real-time runs of the TALON stack in AirSim, captured from the simulator window.",
         "Operator commands are typed text sent to the cockpit API at scripted times (no audio).",
-        "Commands were interpreted by TALON's rule-based parser: the Gemini API was",
-        "returning 503 (overloaded) errors during recording.",
+        *parser_lines,
         "The stack plans and flies on its own; every reply shown is its own output.",
         "Long transit stretches are sped up and marked on screen (e.g. 3x).",
     ]), 9.0)
 
     summaries = []
     for tk in takes:
-        hold(card(tk.label, [{"City": "AirSim CityEnviron  ·  ground-truth segmentation perception",
-                              "Neighborhood": "AirSim Neighborhood  ·  YOLOv8 (COCO) perception"}.get(tk.label, "")]), 2.5)
+        eng = next((r.get("perception_engine") for r in tk.tel if r.get("perception_engine")), None)
+        eng = {"segmentation": "segmentation camera + depth perception",
+               "coco": "YOLOv8 (COCO) perception"}.get(eng, "camera perception")
+        world = {"City": "AirSim CityEnviron", "Neighborhood": "AirSim Neighborhood"}.get(tk.label, tk.label)
+        hold(card(tk.label, [f"{world}  ·  {eng}"]), 2.5)
         write_take(enc, tk, stats)
         summaries.append((tk.label, take_summary(tk)))
 

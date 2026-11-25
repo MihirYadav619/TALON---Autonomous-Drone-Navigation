@@ -5,8 +5,9 @@ Gemini (`gemini-3.5-flash-lite`, language → JSON plan only); if Gemini is slow
 rule parser takes over (it handles every prompt in this list too). `stop` never waits for
 the LLM. A new command always replaces the running one.
 
-Nothing about the world is known in advance: objects come from the segmentation camera,
-house numbers are read by a zoom camera from the numbers painted on the roofs.
+Nothing about the world is known in advance: objects come from the segmentation camera, and
+the drone numbers the houses itself (1, 2, 3, ... in the order its camera maps them). The numbers
+are drawn on the roofs in the camera feed and on the heading tape; use those numbers in commands.
 
 Checked: `python demo/eval_prompts.py` (79 prompts): Gemini 77/79, rules 79/79.
 Live runs: `nh_exam`, `nh_llm`, `nh_roofs2` scenarios (all GOOD).
@@ -38,13 +39,13 @@ second / third, biggest / smallest / tallest, and "next to" another object.
 - `land next to the swimming pool` · `descend and land near the red car`
 - `no, the other one` (after any of the above)
 
-## House numbers (painted on the roofs, read by the zoom camera)
-- `survey the area` (climb to 30 m, turn 360°, read every roof it can)
+## House numbers (given by the drone, shown on the roofs in the feed)
+- `survey the area` (climb to 30 m, turn 360°, map and number every house it sees)
 - `go to house 7` · `hover above house number twelve` · `land on the roof of house 3` · `circle house 4`
 - `go and hover over the house marked with no. 5 on your 240 degree`
 - `visit houses 1, 2 and 3`
-- If a number has not been read yet, the drone looks around and then flies towards unread
-  roofs (up to 5) until it reads it.
+- If a number has not been given yet, the drone turns around to map more houses; if it still
+  isn't there it says which numbers exist so far.
 
 ## Several steps at once
 - `take off, go to the red car, then hover over the pool and land`
@@ -56,7 +57,7 @@ second / third, biggest / smallest / tallest, and "next to" another object.
 - `what do you see?` · `what is in front of you?` · `where are you?` · `what is your altitude?`
 - `which way are you facing?` · `how many cars can you see?` · `are there any red cars around?`
 - `is there a swimming pool nearby?` · `how far is the swimming pool?` · `how far is house 5?`
-- `which house numbers have you read?` · `what is the number of the house in front of you?`
+- `which house numbers do you have?` · `what is the number of the house in front of you?`
 - `what number is the house on your left?`
 
 ## Hinglish
@@ -73,7 +74,6 @@ second / third, biggest / smallest / tallest, and "next to" another object.
 ## Limits worth knowing
 - Colours are read from shaded pixels: many dark cars read "blue"; say "the second car" or
   "the car next to the pool" if a colour fails.
-- Survey from the start point reads ~8-10 of the 21 numbered roofs; others are read as the
-  drone flies near them (or when asked for that number).
-- House numbers are painted at simulator start-up (`demo/sim.py up`, about 40 s); grouping
-  of roof pieces into houses can differ slightly between runs, so numbers can change.
+- House numbers depend on the order the drone maps the houses, so they can differ between runs
+  (and a house split into two blobs that later merge keeps the smaller number). Always read the
+  number off the feed before using it. Painted roof numbers: `demo/sim.py up --paint`.
