@@ -212,7 +212,7 @@ class CityNavOrchestrator:
         task = f"{t.spec.action} {t.spec.describe()} ({t.state})" if t.spec else "none"
         return (f"{'flying' if self.flight.is_in_air else 'on the ground'}, altitude {-z:.0f} m, "
                 f"heading {math.degrees(yaw) % 360:.0f} deg; current task: {task}; "
-                f"house numbers read so far: {read or 'none'}")
+                f"house numbers so far: {read or 'none'}")
 
     def _compose_overlay(self, rgb, pose, depth, shown):
         """Detection boxes, numbered roofs and the heading tape on top of a camera frame."""

@@ -10,7 +10,7 @@ the drone numbers the houses itself (1, 2, 3, ... in the order its camera maps t
 are drawn on the roofs in the camera feed and on the heading tape; use those numbers in commands.
 
 Checked: `python demo/eval_prompts.py` (79 prompts): Gemini 77/79, rules 79/79.
-Live runs: `nh_exam`, `nh_llm`, `nh_roofs2` scenarios (all GOOD).
+Live runs: `nh_llm`, `nh_camnum`, `nh_short` (graded GOOD); `nh_exam` answered all 16 steps (graded BAD only because the photo reply was not yet an acknowledgement event; fixed).
 
 ## Flying
 - `take off` · `launch the drone` · `take off and climb to 30 meters` · `launch and go 40 above`
