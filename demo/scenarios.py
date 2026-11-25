@@ -219,3 +219,53 @@ NH_HOVER = [
      "caption": "Operator: \"hover over the swimming pool\"", "until": ("task_done",), "min": 3, "timeout": 120, "hold_after": 6, "speedup": 3.0},
 ]
 SCENARIOS["nh_hover"] = NH_HOVER
+
+C = lambda text, until=("task_done",), timeout=120, mn=3, **kw: dict(do="chat", text=text, caption=f"Operator: \"{text}\"",  # noqa: E731
+                                                                     until=until, timeout=timeout, min=mn, hold_after=2, **kw)
+NH_EXAM = [
+    C("take off and climb to 30 meters", timeout=60),
+    C("survey the area", timeout=90),
+    C("which house numbers have you read?", until=None, timeout=4),
+    C("how many cars can you see?", until=None, timeout=4),
+    C("go to house 3", timeout=120),
+    C("what is the number of the house in front of you?", until=None, timeout=4),
+    C("move forward 20 meters", timeout=60),
+    C("turn around", timeout=30),
+    C("go to the car next to the pool", timeout=120),
+    C("no, the other one", timeout=120),
+    C("circle the swimming pool twice", until=("task_done",), timeout=240),
+    C("where are you?", until=None, timeout=4),
+    C("fly into the white house", until=None, timeout=4),
+    C("take a photo", until=None, timeout=4),
+    C("land next to the swimming pool", timeout=150),
+    C("take off, go to the red car, then come back home and land", timeout=240),
+]
+SCENARIOS["nh_exam"] = NH_EXAM
+
+NH_LLM = [
+    C("bhai upar uddo 25 meter tak", timeout=60),
+    C("survey karo aur ghar ke number padho", timeout=90),
+    C("ghar number 2 ke upar hover karo", timeout=120),
+    C("fly in a square of 20 m", timeout=200),
+    C("kitni laal gaadiyan dikh rahi hain?", until=None, timeout=6),
+    C("could you check out the swimming pool from above and then land on the roof of house 1", timeout=240),
+]
+SCENARIOS["nh_llm"] = NH_LLM
+
+NH_ROOFS = [
+    C("take off and climb to 30 meters", timeout=60),
+    C("survey the area", timeout=90),
+    C("land on the roof of house 1", timeout=200),
+    C("take off and land on house 2", timeout=200),
+    C("take off and land on house 3", timeout=200),
+]
+SCENARIOS["nh_roofs"] = NH_ROOFS
+
+NH_ROOFS2 = [
+    C("take off and climb to 30 meters", timeout=60),
+    C("land on house 2", timeout=300),
+    C("take off and land on house 3", timeout=300),
+    C("take off and hover over house 5", timeout=300),
+    C("land on house 4", timeout=300),
+]
+SCENARIOS["nh_roofs2"] = NH_ROOFS2

@@ -41,7 +41,8 @@ Each step is an object with "action" (one of: {", ".join(ACTIONS)}) and only the
   house_number: integer, for "house 5", "ghar number 5", "the house marked 5"
   bearing_deg: compass heading (number, or N/NE/... converted to degrees) for "towards 240", "on the north side"
   direction: forward|back|left|right|up|down   distance_m: number   (relative_move)
-  altitude_m: number, relative: true if it is a change ("10 m higher") rather than a target height
+  altitude_m: number, relative: true if it is a change ("10 m higher") rather than a target height;
+              for a relative change downwards ("go down 5 m", "5 meter neeche") give a NEGATIVE altitude_m
   radius_m, revolutions: for orbit                 speed_mps: for speed (or "faster"/"slower" as speed_change: up|down)
   query: one of {", ".join(QUERIES)}  (with object/colour/house_number when the question is about something)
   unsupported_object: the thing asked for when it is not in the list (pothole, person, dog, bicycle, ...)
@@ -95,6 +96,9 @@ def _to_spec(st: Dict[str, Any], raw: str) -> Optional[TaskSpec]:
         s.altitude = float(st["altitude_m"])
         if st.get("relative"):
             s.distance = s.altitude          # relative change, as the rule parser encodes it
+            if s.distance > 0 and re.search(r"\b(down|lower|descend|drop|neeche|niche)\b", raw.lower()):
+                s.distance = -s.distance
+            s.altitude = abs(s.altitude)
     s.ordinal = int(st["ordinal"]) if st.get("ordinal") else None
     s.attribute = st.get("attribute") if st.get("attribute") in ("biggest", "smallest", "tallest") else None
     s.near_obj = st.get("near_object") if st.get("near_object") in OBJECTS else None

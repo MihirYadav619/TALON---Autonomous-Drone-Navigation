@@ -105,7 +105,7 @@ class StackLink:
 ACK_EVENTS = ("INTERRUPTION_HANDLED", "MISSION_STARTED", "EMERGENCY_HOVER", "QUERY_REPLY",
               "TASK_STARTED", "TASK_STOP", "TASK_UNSUPPORTED", "TASK_ALTITUDE", "TASK_PROGRESS",
               "TASK_HEADING", "TASK_FAILED", "TASK_UNKNOWN",
-              "TASK_PLAN", "TASK_SPEED", "TARGET_SEARCH")
+              "TASK_PLAN", "TASK_SPEED", "TARGET_SEARCH", "TASK_PHOTO")
 ACK_TIMEOUT = 25.0
 SLOW_ACK = 20.0
 
@@ -133,7 +133,7 @@ def check(cond, tel: dict, step_t0: float, ctx: dict) -> bool:
         return (tel.get("speed") or 0) <= cond[1] and time.time() - step_t0 > 2
     if kind == "task_done":
         task = tel.get("task") or {}
-        return task.get("state") in ("DONE", "FAILED", "IDLE") and time.time() - step_t0 > 2
+        return task.get("state") in ("DONE", "FAILED", "IDLE") and not task.get("queue") and time.time() - step_t0 > 2
     if kind == "landed":
         return tel.get("altitude", 99) <= cond[1]
     raise ValueError(f"unknown condition {cond}")

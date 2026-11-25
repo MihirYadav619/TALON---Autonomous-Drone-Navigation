@@ -537,6 +537,10 @@ class HouseMap:
         self.labels = np.zeros((n, n), np.int32)            # cell -> house number (0 = none)
         self.houses: Dict[int, Track] = {}
         self.alias: Dict[int, int] = {}                      # merged numbers -> surviving number
+        # house numbers read by the zoom camera, kept where the tags physically are (on the roof),
+        # independent of how the roof blobs are cut: two touching houses stay two numbers
+        self.tag_pts: Dict[int, List[np.ndarray]] = {}
+        self.num_tracks: Dict[int, Track] = {}
         self._next = 1
         self._t_rebuild = 0.0
         self._lock = threading.Lock()
@@ -582,10 +586,63 @@ class HouseMap:
         if n >= 2 and n >= 0.6 * sum(t.num_votes.values()):
             t.num = top
 
+    def roof_point(self, t: Track, canopy=None) -> Optional[np.ndarray]:
+        """A touch-down point on the roof itself: the high roof cell nearest the house's centre
+        (the centre of an L-shaped house can be its yard)."""
+        bid = getattr(t, "bid", None)
+        if bid is None:
+            return t.pos[:2].copy()
+        ii, jj = np.nonzero(self.labels == bid)
+        if len(ii) == 0:
+            return t.pos[:2].copy()
+        with self._lock:
+            n = self.zn[ii, jj]
+            h = -np.where(n > 0, self.zsum[ii, jj] / np.maximum(n, 1), 0.0)
+        hi = h >= np.percentile(h, 60)                     # upper roof, away from eaves and walls
+        xy = np.column_stack([(ii + 0.5 - self.HALF) * self.RES, (jj + 0.5 - self.HALF) * self.RES])
+        if canopy is not None:                             # no branches over the touch-down point
+            clear = np.array([canopy.height_near(p, 2.5) < hh - 0.5 for p, hh in zip(xy, h)])
+            hi &= clear
+            if not hi.any():
+                return None
+        cand = xy[hi] if hi.any() else xy
+        # a point with roof all around it (not an edge cell): most roof cells within 2 m
+        dens = np.array([np.sum(np.hypot(*(xy - c).T) < 2.0) for c in cand])
+        good = cand[dens >= np.percentile(dens, 70)]
+        d = np.hypot(good[:, 0] - t.pos[0], good[:, 1] - t.pos[1])
+        return good[int(np.argmin(d))]
+
+    NUM_TID = 5000
+
+    def add_tag(self, num: int, p: np.ndarray) -> None:
+        """A tag reading `num` seen at world point p (on a roof)."""
+        pts = self.tag_pts.setdefault(num, [])
+        pts.append(np.asarray(p, float))
+        del pts[:-60]
+        P = np.array(pts)
+        med = np.median(P, axis=0)
+        P = P[np.hypot(P[:, 0] - med[0], P[:, 1] - med[1]) < 10.0]   # drop a stray far reading
+        if len(P) < 2:
+            return
+        med = np.median(P, axis=0)
+        t = self.num_tracks.get(num)
+        if t is None:
+            t = Track(self.NUM_TID + num, "house", med.copy(), float(med[2]))
+            t.num, t.num_votes = num, Counter()
+            self.num_tracks[num] = t
+        t.pos, t.top_z, t.n = med.copy(), float(np.percentile(P[:, 2], 30)), len(P)
+        t.bid = self.blob_at(med[:2], radius=2.0)
+        b = self.get(t.bid) if t.bid is not None else None
+        t.footprint = b.footprint if b is not None else 12.0
+        if b is not None:
+            t.colours = b.colours
+
     def by_number(self, num: int) -> Optional[Track]:
-        """The house whose roof was read as `num` (most votes if a split roof reads twice)."""
-        c = [t for t in self.tracks() if t.num == num]
-        return max(c, key=lambda t: t.num_votes[num]) if c else None
+        """Where the tags reading `num` are (needs 2 agreeing reads)."""
+        return self.num_tracks.get(num)
+
+    def number_tracks(self) -> List[Track]:
+        return list(self.num_tracks.values())
 
     def number_at(self, xy) -> Optional[int]:
         ij, ok = self._cells(np.asarray(xy, float)[None, :2])
@@ -724,12 +781,16 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
     command was given (so 'left' means the operator's left at that moment)."""
     x0, y0, _, yaw0 = ref_pose
     if spec.number is not None:
-        return next((t for t in tracks if getattr(t, "num", None) == spec.number and t.tid not in spec.exclude), None)
+        c = [t for t in tracks if getattr(t, "num", None) == spec.number and t.tid not in spec.exclude]
+        c.sort(key=lambda t: t.tid < HouseMap.NUM_TID)          # where the tags are, before blob votes
+        return c[0] if c else None
     anchors = []
     if spec.near_obj:
         anchors = [a for a in tracks if a.cls == spec.near_obj and
                    (not spec.near_colour or a.colour in COLOUR_FAMILY.get(spec.near_colour, {spec.near_colour})) and
                    (spec.near_number is None or getattr(a, "num", None) == spec.near_number)]
+        if spec.near_number is not None:
+            anchors = [a for a in anchors if a.tid >= HouseMap.NUM_TID] or anchors
         if not anchors:
             return None
     cands = []
@@ -833,24 +894,31 @@ class VisualTaskManager:
 
     def read_first(self, t: Track) -> bool:
         """Zoom-reader priority: while looking for a house number, read unread roofs first."""
-        return bool(self.spec is not None and self.spec.number is not None and self.state == "SEARCH"
-                    and t.num is None)
+        return bool(self.spec is not None and self.spec.number is not None and self.state in ("SEARCH", "SEEK")
+                    and t.bid not in {n.bid for n in self.houses.number_tracks()})
 
-    def _tracks(self, min_obs: int = 2) -> List[Track]:
-        return self.tracker.snapshot(min_obs) + self.houses.tracks()
+    def _tracks(self, min_obs: int = 2, numbers: bool = False) -> List[Track]:
+        # blobs for "the nearest house on the left"; number tracks (where tags were read) for "house 5"
+        return self.tracker.snapshot(min_obs) + self.houses.tracks() + (self.houses.number_tracks() if numbers else [])
 
     def _get(self, tid: Optional[int]) -> Optional[Track]:
         if tid is None:
             return None
+        if tid >= HouseMap.NUM_TID:
+            return self.houses.by_number(tid - HouseMap.NUM_TID)
         if tid >= HouseMap.TID_BASE:
             return self.houses.get(tid - HouseMap.TID_BASE)
         return self.tracker.get(tid)
 
     def house_overlay(self) -> List[Dict[str, Any]]:
-        """Numbered houses for the feed overlay / heading tape."""
+        """Numbered houses (where their tags were read) and mapped roofs not read yet ('?')."""
         x, y, _, _ = self._pose()
         out = []
-        for t in self.houses.tracks():
+        nums = self.houses.number_tracks()
+        read_blobs = {t.bid for t in nums if t.bid is not None}
+        for t in nums + [b for b in self.houses.tracks() if b.bid not in read_blobs]:
+            if t.tid < HouseMap.NUM_TID:
+                t.num = None if t.bid not in read_blobs else t.num   # a blob's own number: only via tags
             out.append({"num": t.num, "bid": t.bid, "pos": t.pos.copy(), "top_z": t.top_z,
                         "bearing": math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360,
                         "dist": math.hypot(t.pos[0] - x, t.pos[1] - y),
@@ -872,11 +940,18 @@ class VisualTaskManager:
                 "target_bearing": None if tb is None else round(tb, 1),
                 "houses": [{"n": h["num"], "bearing": round(h["bearing"], 1), "dist": round(h["dist"], 1),
                             "colour": h["colour"], "target": h["target"]} for h in houses],
-                "objects": len(self._tracks())}
+                "objects": len(self._tracks()), "queue": len(self.queue)}
 
     # -------------------------------------------------------------- commands
     def run_plan(self, steps: List[TaskSpec], reply: str = "", source: str = "") -> None:
         """A whole command: one or more steps run in order. A new command replaces the old plan."""
+        kept = []
+        for sp in steps:                 # a 360 sweep / survey already reports what it saw
+            if kept and kept[-1].action in ("survey", "look_around") and sp.action == "query" and \
+                    (sp.query in (None, "describe", "houses")):
+                continue
+            kept.append(sp)
+        steps = kept
         with self._lock:
             self.queue = list(steps[1:])
             if reply or len(steps) > 1:
@@ -908,11 +983,18 @@ class VisualTaskManager:
             if spec.action == "retarget" and self.last_spec is not None:
                 prev = self.last_spec
                 excl = list(prev.exclude) + ([self.target_id] if self.target_id else [])
+                old = [self._get(i) for i in excl]
+                for t in self._tracks():
+                    if t.tid not in excl and any(o is not None and o.cls == t.cls and
+                                                 math.hypot(o.pos[0] - t.pos[0], o.pos[1] - t.pos[1]) < 5.0
+                                                 for o in old):
+                        excl.append(t.tid)
                 spec = TaskSpec(**{**prev.__dict__, "exclude": excl, "raw": spec.raw})
             self.last_spec = spec if spec.action not in ("query", "speed", "stop", "cancel", "retarget") else self.last_spec
             self.spec, self.target_id, self.goal, self._stand_xy = spec, None, None, None
             self._transit_alt = 0.0
             self._climb_bonus = 0.0
+            self._seek_hops, self._seek_done = 0, set()
             self.o.active_target_name = spec.describe() or None
             if spec.action in ("stop", "cancel"):
                 self.queue = []
@@ -1138,8 +1220,20 @@ class VisualTaskManager:
                     self._finish(f"Survey done: {len(self.houses.tracks())} houses mapped, house numbers read on "
                                  f"{len(read)} roofs ({', '.join(map(str, read)) or 'none yet'}).")
                 return
+            if self.state == "SEEK":
+                if self._try_select():
+                    return
+                x, y, z, _ = self._pose()
+                v = self.o.flight.last_cmd_velocity
+                if (self.goal is not None and np.linalg.norm(np.array([x, y]) - self.goal[:2]) < 3.0
+                        and v is not None and np.linalg.norm(v) < 0.8) or time.time() - self._t_state > 45:
+                    self._set_state("SEARCH")
+                    self.o.flight.set_target(None)       # look around from here
+                return
             if self.state == "SEARCH":
                 if self._try_select():
+                    return
+                if self.o.flight.search_exhausted and self.spec.number is not None and self._seek_unread():
                     return
                 if self.o.flight.search_exhausted:
                     self._set_state("FAILED")
@@ -1151,8 +1245,35 @@ class VisualTaskManager:
                 return
             self._update_motion()
 
+    def _seek_unread(self) -> bool:
+        """Looking for house #N: fly to a vantage point near the nearest roof whose number has not
+        been read yet (up to 5 hops), so the zoom camera can read it."""
+        hops = getattr(self, "_seek_hops", 0)
+        if hops >= 5:
+            return False
+        x, y, z, _ = self._pose()
+        read = {n.bid for n in self.houses.number_tracks()}
+        visited = getattr(self, "_seek_done", set())
+        cands = [b for b in self.houses.tracks() if b.bid not in read and b.bid not in visited
+                 and math.hypot(b.pos[0] - x, b.pos[1] - y) > 12.0]
+        if not cands:
+            return False
+        b = min(cands, key=lambda b: math.hypot(b.pos[0] - x, b.pos[1] - y))
+        visited.add(b.bid)
+        self._seek_done, self._seek_hops = visited, hops + 1
+        d = np.array([x - b.pos[0], y - b.pos[1]])
+        d = d / max(np.linalg.norm(d), 1e-3)
+        alt = max(25.0, self.canopy.height_near(b.pos, 15.0) + 6.0)
+        self.goal = np.array([b.pos[0] + 20.0 * d[0], b.pos[1] + 20.0 * d[1], -alt])
+        self.o.flight.set_target(self.goal)
+        self.ref_pose = self._pose()
+        self._set_state("SEEK")
+        self._say("TARGET_SEARCH", f"House #{self.spec.number} not read yet; flying closer to an unread roof "
+                                   f"{math.hypot(b.pos[0] - x, b.pos[1] - y):.0f} m away to read it.")
+        return True
+
     def _try_select(self, first: bool = False) -> bool:
-        t = select_target(self._tracks(), self.spec, self.ref_pose, self.canopy)
+        t = select_target(self._tracks(numbers=True), self.spec, self.ref_pose, self.canopy)
         if t is None:
             if first:
                 self._set_state("SEARCH")
@@ -1232,10 +1353,19 @@ class VisualTaskManager:
                     self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -4.0]), True)
                     self._say("TASK_PROGRESS", f"Over open ground next to the {self._name(t)}; descending.")
             elif self.state == "DESCEND" and ((arrived and time.time() - self._t_state > 2) or time.time() - self._t_state > 25):
-                self._land(f"Touching down next to the {self._name(t)}.")
+                self._land(f"Touching down next to the {self._name(t)}.", self._stand_xy)
         elif act in ("hover_over", "fly_over", "land_on"):
+            tx, ty = t.pos[0], t.pos[1]
+            if act == "land_on" and t.cls == "house":
+                rp = self.houses.roof_point(t, self.canopy)
+                if rp is None and self.state == "DESCEND" and time.time() - self._t_state > 2:
+                    self._finish(f"The roof of the {self._name(t)} is under trees; I can't land on it safely. "
+                                 f"Holding above it.")
+                    return
+                if rp is not None:
+                    tx, ty = rp
             if self.state == "APPROACH":
-                self._send_goal(np.array([t.pos[0], t.pos[1], -transit_alt]), force)
+                self._send_goal(np.array([tx, ty, -transit_alt]), force)
                 if arrived:
                     if act == "hover_over":
                         self._set_state("FINAL")
@@ -1249,7 +1379,7 @@ class VisualTaskManager:
                         self._say("TASK_PROGRESS", f"Passing over the {self._name(t)}.")
                     else:
                         self._set_state("DESCEND")
-                        self._send_goal(np.array([t.pos[0], t.pos[1], -(top + 2.5)]), True)
+                        self._send_goal(np.array([tx, ty, -(top + 2.5)]), True)
                         self._say("TASK_PROGRESS", f"Above the {self._name(t)}; descending to land on it.")
             elif self.state == "FINAL":
                 # the object's position keeps improving as it comes closer: follow it
@@ -1261,9 +1391,9 @@ class VisualTaskManager:
             elif self.state == "BEYOND" and arrived:
                 self._finish(f"Flew over the {self._name(t)}; holding position past it.")
             elif self.state == "DESCEND":
-                self._send_goal(np.array([t.pos[0], t.pos[1], -(top + 2.5)]))
+                self._send_goal(np.array([tx, ty, -(top + 2.5)]))
                 if (arrived and time.time() - self._t_state > 3.0) or time.time() - self._t_state > 25:
-                    self._land(f"Touching down on the {self._name(t)}.")
+                    self._land(f"Touching down on the {self._name(t)}.", (tx, ty) if act == "land_on" else None)
         elif act == "orbit":
             r_min = (t.footprint or 6.0) * 0.6 + 6.0
             if self.spec.radius is not None:
@@ -1335,7 +1465,7 @@ class VisualTaskManager:
         self._say("TASK_COMPLETE", msg)
         self._advance()
 
-    def _land(self, msg: str):
+    def _land(self, msg: str, xy=None):
         """Straight vertical descent at 0.6 m/s over the current point, commanded directly
         (the cruise controller's obstacle field treats the roof as an obstacle and pushes
         the drone away). Touchdown = descent stalls AND the airframe reports contact; then
@@ -1343,6 +1473,8 @@ class VisualTaskManager:
         self._set_state("LANDING")
         fl = self.o.flight
         x0, y0, _, _ = self._pose()
+        if xy is not None:                           # descend onto the chosen spot, not where we happen to be
+            x0, y0 = float(xy[0]), float(xy[1])
         with self.o._state_lock:
             fl.hover()
             self.o.flight_mode = "LANDING"            # flight loop stands down
@@ -1350,7 +1482,7 @@ class VisualTaskManager:
         target_id = self.target_id
 
         def run():
-            t0, hist, ok = time.time(), [], False
+            t0, hist, ok, stall0 = time.time(), [], False, None
             while time.time() - t0 < 60:
                 if self.state != "LANDING" or self.o.flight_mode != "LANDING":
                     return                               # operator gave a new command
@@ -1359,10 +1491,13 @@ class VisualTaskManager:
                 hist.append((time.time(), self._pose()[2]))
                 hist = [h for h in hist if h[0] > time.time() - 1.2]
                 if time.time() - t0 > 3 and len(hist) > 5 and hist[-1][1] - hist[0][1] < 0.05:
-                    if fl.in_contact(t0):                # resting on something, not just braking
+                    stall0 = stall0 or time.time()
+                    # descent is commanded directly (no obstacle field): if it stops, something holds it up
+                    if fl.in_contact(t0) or time.time() - stall0 > 4.0:
                         ok = True
                         break
-                    hist = []
+                else:
+                    stall0 = None
             alt = -self._pose()[2]
             with self.o._state_lock:
                 if ok:
@@ -1465,9 +1600,10 @@ class VisualTaskManager:
             t = select_target(self.houses.tracks(), sp, ref)
             if t is None:
                 return "I don't see a house there yet."
-            if t.num is None:
+            nt = [n for n in self.houses.number_tracks() if n.bid is not None and n.bid == t.bid]
+            if not nt:
                 return f"There is a house {where_is(t)}, but I haven't read its roof number yet (zoom camera is on it)."
-            return f"That is house #{t.num}, {where_is(t)}."
+            return " / ".join(f"house #{n.num}" for n in nt).capitalize() + f", {where_is(t)}."
         if q == "count":
             ts = matching()
             if not ts:

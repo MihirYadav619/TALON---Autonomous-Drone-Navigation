@@ -204,9 +204,10 @@ class RoofReader:
             bid = self.houses.blob_at(Pw[:2], radius=2.5)
             tag["world"] = Pw
             tag["bid"] = bid
+            self.houses.add_tag(tag["num"], Pw)
+            self.reads += 1
             if bid is not None:
                 self.houses.vote_number(bid, tag["num"])
-                self.reads += 1
             out.append(tag)
         # picture-in-picture: what the zoom camera saw, with the tags it read
         view = img.copy()
