@@ -292,3 +292,20 @@ NH_CAMNUM = [
     C("land on house 2", timeout=200),
 ]
 SCENARIOS["nh_camnum"] = NH_CAMNUM
+
+# class demo: four Neighborhood commands, landing last as the finale
+def _S(section, text, timeout=150, hold=4, speed=3.0, until=("task_done",)):
+    return {"do": "chat", "section": section, "text": text, "caption": f"Operator: \"{text}\"",
+            "until": until, "min": 3, "timeout": timeout, "hold_after": hold, "speedup": speed}
+
+
+NH_FOUR = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 2, "speedup": 2.0},
+    _S("1. Hover over an object", "Hover over the swimming pool"),
+    _S("2. Object by colour and side", "Fly to the blue car on the left"),
+    _S("3. Orbit a building", "Circle the house in front of you", timeout=240, speed=4.0,
+       until=("revolutions_ge", 1.0)),
+    _S("4. Rooftop landing", "Land on the roof of the nearest house", timeout=200, hold=5),
+]
+SCENARIOS["nh_four"] = NH_FOUR

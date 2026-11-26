@@ -55,7 +55,11 @@ PANEL = (12, 16, 22, 238)
 
 # Replies worth surfacing as captions; cadence / obstacle chatter is left out.
 REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
-                "EMERGENCY_HOVER", "ALTITUDE_ADJUSTED", "TAKEOFF_COMPLETED")
+                "EMERGENCY_HOVER", "ALTITUDE_ADJUSTED", "TAKEOFF_COMPLETED",
+                # camera-grounded tasks (Neighborhood)
+                "TASK_PLAN", "TASK_STARTED", "TARGET_SEARCH", "TARGET_FOUND", "TASK_PROGRESS",
+                "TASK_COMPLETE", "TASK_FAILED", "TARGET_NOT_FOUND", "QUERY_REPLY", "TASK_ALTITUDE",
+                "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO")
 
 
 def jl(path):
@@ -73,7 +77,7 @@ def clean_reply(ev):
         if " (Target:" in body:
             body = body[:body.index(" (Target:")]
         return f"[{intent}] {body}"
-    return m
+    return m.replace(" [Gemini]", "").replace("[Gemini] ", "").strip()
 
 
 class Take:
@@ -290,6 +294,86 @@ def render_frame(base, feed, take, t, cue, speed, section_alpha, env_label):
     return out
 
 
+def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label):
+    """Side-by-side layout for presenting: simulator view (left) and the drone's own camera
+    with its detections (right), HUD + map under the camera, command caption under the sim."""
+    out = np.full((H, W, 3), (18, 14, 12), np.uint8)                 # BGR of a near-black slate
+    sx, sy, sw, sh = 24, 96, 1216, 684                                # simulator view, 16:9
+    cx, cy, cw, ch = 1264, 96, 632, 474                               # drone camera, 4:3
+    bh0, bw0 = base.shape[:2]                                         # drop AirSim's record button
+    base = base[:int(bh0 * 0.94), :int(bw0 * 0.94)]                   # (bottom-right corner), keep 16:9
+    out[sy:sy + sh, sx:sx + sw] = cv2.resize(base, (sw, sh), interpolation=cv2.INTER_AREA)
+    out[cy:cy + ch, cx:cx + cw] = cv2.resize(feed, (cw, ch), interpolation=cv2.INTER_LINEAR)
+    img = Image.fromarray(out[:, :, ::-1]).convert("RGBA")
+    over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(over)
+    tel = take.tel_at(t)
+
+    d.text((sx, 30), f"TALON  ·  {env_label}", font=F_BADGE, fill=ACCENT)
+    d.text((sx + 360, 40), "Simulator view (AirSim)", font=F_SMALL, fill=DIM)
+    d.text((cx, 40), "Drone camera: what TALON sees", font=F_SMALL, fill=DIM)
+    if speed > 1.01:
+        rounded(d, (sx + sw - 120, sy + 16, sx + sw - 16, sy + 64), (255, 180, 40, 220))
+        d.text((sx + sw - 96, sy + 20), f"{speed:g}x", font=F_BADGE, fill=(20, 20, 20))
+
+    hud_h = 30 + 34 * (6 if tel.get("is_orbiting") else 5)
+    draw_hud(d, tel, (cx, cy + ch + 16, cx + cw, cy + ch + 16 + hud_h))
+    # command list: done (ticked), current (highlighted), still to come
+    my0 = cy + ch + 16 + 30 + 34 * 6 + 16
+    rounded(d, (cx, my0, cx + cw, H - 24), PANEL)
+    d.text((cx + 18, my0 + 10), "COMMANDS", font=F_SMALL, fill=DIM)
+    y = my0 + 44
+    for c in [c for c in take.cues if c["do"] in ("chat", "voice")]:
+        done = c.get("t_end") is not None and c["t_end"] <= t
+        cur = cue is not None and c is cue
+        col = (120, 220, 140) if done else (ACCENT if cur else DIM)
+        mx, my = cx + 30, y + 19                                      # marker centre
+        if done:                                                      # tick
+            d.line([(mx - 9, my), (mx - 3, my + 7), (mx + 10, my - 8)], fill=col, width=4)
+        elif cur:                                                     # play triangle
+            d.polygon([(mx - 7, my - 10), (mx - 7, my + 10), (mx + 10, my)], fill=col)
+        else:                                                         # open circle
+            d.ellipse([mx - 6, my - 6, mx + 6, my + 6], outline=col, width=2)
+        d.text((cx + 52, y), (c.get("text") or "")[:40], font=F_REPLY, fill=WHITE if cur else col)
+        y += 38
+
+    if cue is not None:
+        cap = cue.get("caption") or ""
+        replies = [n for n in take.nar if cue.get("t_sent", cue["t"]) - 0.5 <= n["t"] <= t]
+        reply = clean_reply(replies[-1]) if replies else ""
+        if cue.get("_waiting") and cue["do"] == "chat":
+            reply = "interpreting command…"
+        lines = wrap(cap, F_CAP, sw - 60, d)[:2]
+        rlines = wrap("TALON: " + reply, F_REPLY, sw - 60, d)[:3] if reply else []
+        y0 = sy + sh + 16
+        rounded(d, (sx, y0, sx + sw, H - 24), (8, 10, 14, 235))
+        y = y0 + 18
+        for ln in lines:
+            d.text((sx + 28, y), ln, font=F_CAP, fill=WHITE)
+            y += 46
+        for ln in rlines:
+            d.text((sx + 28, y), ln, font=F_REPLY, fill=ACCENT)
+            y += 36
+
+    img = Image.alpha_composite(img, over)
+    out = np.array(img.convert("RGB"))[:, :, ::-1].copy()
+    if section_alpha > 0 and cue is not None and cue.get("section"):
+        band = out.copy()
+        cv2.rectangle(band, (0, H // 2 - 70), (W, H // 2 + 70), (10, 12, 16), -1)
+        out = cv2.addWeighted(band, 0.75 * section_alpha, out, 1 - 0.75 * section_alpha, 0)
+        pimg = Image.fromarray(out[:, :, ::-1])
+        pd = ImageDraw.Draw(pimg)
+        txt = cue["section"]
+        tw = pd.textlength(txt, font=F_SEC)
+        col = tuple(int(c * section_alpha + 30 * (1 - section_alpha)) for c in WHITE)
+        pd.text(((W - tw) / 2, H // 2 - 40), txt, font=F_SEC, fill=col)
+        out = np.array(pimg)[:, :, ::-1].copy()
+    return out
+
+
+LAYOUT = {"render": render_frame}
+
+
 class SourceReader:
     """Sequential reader returning the frame for a monotonically increasing source time."""
 
@@ -322,7 +406,7 @@ def write_take(enc, take, stats):
             alpha = 0.0
             if cue is not None and cue.get("section"):
                 alpha = 1.0 if out_elapsed < 1.2 else max(0.0, 1 - (out_elapsed - 1.2) / 0.5)
-            enc.stdin.write(render_frame(base, fd, take, t, cue, speed, alpha, take.label).tobytes())
+            enc.stdin.write(LAYOUT["render"](base, fd, take, t, cue, speed, alpha, take.label).tobytes())
             stats["frames"] += 1
 
 
@@ -344,7 +428,11 @@ def main():
     ap.add_argument("--take", action="append", required=True, help="run_dir:Label")
     ap.add_argument("--out", required=True)
     ap.add_argument("--allow-bad", action="store_true")
+    ap.add_argument("--layout", default="inset", choices=["inset", "split"],
+                    help="inset: sim view full screen, camera in a corner; split: sim and camera side by side")
     a = ap.parse_args()
+    if a.layout == "split":
+        LAYOUT["render"] = render_frame_split
 
     takes = []
     for spec in a.take:
