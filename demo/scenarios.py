@@ -309,3 +309,18 @@ NH_FOUR = [
     _S("4. Rooftop landing", "Land on the roof of the nearest house", timeout=200, hold=5),
 ]
 SCENARIOS["nh_four"] = NH_FOUR
+
+
+# class demo v2: every command names something the camera shows at that moment (rehearsed
+# from the spawn point); "Turn around" brings the house into view before it is circled
+NH_FOUR2 = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 3, "speedup": 2.0},
+    _S("1. Object by colour and side", "Fly to the blue car on the left", hold=3),
+    _S("2. Hover over an object", "Hover over the swimming pool", hold=3),
+    _S("Look around", "Turn around", timeout=40, hold=3, speed=1.5),
+    _S("3. Orbit a building", "Circle the house in front of you", timeout=240, speed=4.0,
+       until=("revolutions_ge", 1.0)),
+    _S("4. Rooftop landing", "Land on the roof of the nearest house", timeout=200, hold=5),
+]
+SCENARIOS["nh_four2"] = NH_FOUR2

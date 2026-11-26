@@ -62,6 +62,10 @@ REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
                 "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO")
 
 
+LOG_EVENTS = ("TARGET_SEARCH", "TARGET_FOUND", "TASK_PROGRESS", "TASK_COMPLETE", "TASK_FAILED",
+              "TARGET_NOT_FOUND", "QUERY_REPLY", "ORBIT_COMPLETED", "TAKEOFF_COMPLETED")
+
+
 def jl(path):
     if not os.path.exists(path):
         return []
@@ -78,6 +82,29 @@ def clean_reply(ev):
             body = body[:body.index(" (Target:")]
         return f"[{intent}] {body}"
     return m.replace(" [Gemini]", "").replace("[Gemini] ", "").strip()
+
+
+def find_subwindow(video):
+    """AirSim draws the camera sub-window with a bright green border; return its inside
+    (x0, y0, x1, y1) in the recording's pixels, or None."""
+    cap = cv2.VideoCapture(video)
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    for k in (n // 2, n // 3, 2 * n // 3, n // 5):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, k)
+        ok, f = cap.read()
+        if not ok:
+            continue
+        h, w = f.shape[:2]
+        q = f[h // 2:, :w // 2].astype(int)                      # it sits bottom-left
+        g = (q[:, :, 1] > 200) & (q[:, :, 0] < 130) & (q[:, :, 2] < 130)
+        rows, cols = np.nonzero(g.sum(1) > 0.5 * g.shape[1] * 0.2), np.nonzero(g.sum(0) > 0.5 * g.shape[0] * 0.2)
+        if len(rows[0]) < 2 or len(cols[0]) < 2:
+            continue
+        y0, y1 = rows[0].min() + h // 2, rows[0].max() + h // 2
+        x0, x1 = cols[0].min(), cols[0].max()
+        if (x1 - x0) > 100 and (y1 - y0) > 60:
+            return (x0 + 5, y0 + 5, x1 - 4, y1 - 4)
+    return None
 
 
 class Take:
@@ -102,6 +129,36 @@ class Take:
         span = max(hi - lo)
         c = (lo + hi) / 2
         self.map_lo, self.map_span = c - span / 2, span
+        # overlay layers the stack saved during the take (boxes, labels, heading tape as RGBA)
+        self.ov = jl(os.path.join(path, "overlay", "index.jsonl"))
+        self.ov_t = [o["t"] for o in self.ov]
+        self._ov_cache = (None, None)
+        self.subwin = None          # camera sub-window rectangle in the simulator recording
+        if self.ov:
+            self.subwin = find_subwindow(os.path.join(path, "airsim.mp4"))
+
+    def overlay_at(self, t):
+        """Newest overlay layer drawn before t: (bgr float, alpha float, yaw) or None."""
+        i = bisect.bisect_right(self.ov_t, t) - 1
+        if i < 0:
+            return None
+        if self._ov_cache[0] != i:
+            img = cv2.imread(os.path.join(self.path, "overlay", self.ov[i]["file"]), cv2.IMREAD_UNCHANGED)
+            if img is None:
+                return None
+            self._ov_cache = (i, (img[:, :, :3].astype(np.float32), img[:, :, 3:4].astype(np.float32) / 255.0,
+                                  self.ov[i]["yaw"]))
+        return self._ov_cache[1]
+
+    def yaw_at(self, t):
+        """Heading interpolated between 10 Hz telemetry samples (radians)."""
+        i = bisect.bisect_left(self.tel_t, t)
+        if i <= 0 or i >= len(self.tel):
+            return self.tel_at(t).get("yaw", 0.0)
+        a, b = self.tel[i - 1], self.tel[i]
+        f = (t - a["t"]) / max(b["t"] - a["t"], 1e-6)
+        d = (b["yaw"] - a["yaw"] + math.pi) % (2 * math.pi) - math.pi
+        return a["yaw"] + f * d
 
     def tel_at(self, t):
         i = bisect.bisect_left(self.tel_t, t)
@@ -208,9 +265,9 @@ def draw_minimap(d, take, t, box):
             lx += 28 + int(d.textlength(name, font=F_SMALL)) + 10
 
 
-def draw_hud(d, tel, box):
+def draw_hud(d, tel, box, fill=PANEL):
     x0, y0, x1, y1 = box
-    rounded(d, box, PANEL)
+    rounded(d, box, fill)
     rows = [
         ("MODE", str(tel.get("mode", "-"))),
         ("TARGET", str(tel.get("active_target") or "-")[:22]),
@@ -299,11 +356,34 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
     with its detections (right), HUD + map under the camera, command caption under the sim."""
     out = np.full((H, W, 3), (18, 14, 12), np.uint8)                 # BGR of a near-black slate
     sx, sy, sw, sh = 24, 96, 1216, 684                                # simulator view, 16:9
-    cx, cy, cw, ch = 1264, 96, 632, 474                               # drone camera, 4:3
-    bh0, bw0 = base.shape[:2]                                         # drop AirSim's record button
-    base = base[:int(bh0 * 0.94), :int(bw0 * 0.94)]                   # (bottom-right corner), keep 16:9
+    smooth = take.subwin is not None and take.ov
+    cx, cy, cw = 1264, 96, 632
+    ch = 356 if smooth else 474                                       # 16:9 sub-window / 4:3 feed
+    bh0, bw0 = base.shape[:2]
+    if smooth:
+        # the drone camera at the simulator's frame rate (its sub-window), with the stack's
+        # overlay layer on top; the layer is moved by the heading change since it was drawn
+        x0, y0, x1, y1 = take.subwin
+        cam = cv2.resize(base[y0:y1, x0:x1], (cw, ch), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+        ov = take.overlay_at(t)
+        if ov is not None:
+            col, alpha, oyaw = ov
+            col = cv2.resize(col, (cw, ch), interpolation=cv2.INTER_LINEAR)
+            alpha = cv2.resize(alpha, (cw, ch), interpolation=cv2.INTER_LINEAR)[:, :, None]
+            dyaw = (take.yaw_at(t) - oyaw + math.pi) % (2 * math.pi) - math.pi
+            shift = -dyaw * (cw / 2.0)                                # 90 deg FOV: cw/2 px per radian
+            band = int(ch * 52 / 360)                                 # heading tape stays put
+            if abs(shift) >= 1:
+                M = np.float32([[1, 0, shift], [0, 1, 0]])
+                col[band:] = cv2.warpAffine(col[band:], M, (cw, ch - band), borderValue=0)
+                alpha[band:, :, 0] = cv2.warpAffine(alpha[band:, :, 0], M, (cw, ch - band), borderValue=0)
+            cam = cam * (1 - alpha) + col * alpha
+        out[cy:cy + ch, cx:cx + cw] = cam.clip(0, 255).astype(np.uint8)
+    else:
+        out[cy:cy + ch, cx:cx + cw] = cv2.resize(feed, (cw, ch), interpolation=cv2.INTER_LINEAR)
+    base = base[:int(bh0 * 0.94), :int(bw0 * 0.94)]                   # drop AirSim's record button
+    scale = sw / base.shape[1]                                        # (bottom-right corner), keep 16:9
     out[sy:sy + sh, sx:sx + sw] = cv2.resize(base, (sw, sh), interpolation=cv2.INTER_AREA)
-    out[cy:cy + ch, cx:cx + cw] = cv2.resize(feed, (cw, ch), interpolation=cv2.INTER_LINEAR)
     img = Image.fromarray(out[:, :, ::-1]).convert("RGBA")
     over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(over)
@@ -317,13 +397,23 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
         d.text((sx + sw - 96, sy + 20), f"{speed:g}x", font=F_BADGE, fill=(20, 20, 20))
 
     hud_h = 30 + 34 * (6 if tel.get("is_orbiting") else 5)
-    draw_hud(d, tel, (cx, cy + ch + 16, cx + cw, cy + ch + 16 + hud_h))
+    if smooth:
+        # the HUD covers the sub-window's own copy of the camera inside the simulator view
+        x0, y0, x1, y1 = take.subwin
+        rx0, ry1 = sx + x0 * scale - 10, sy + y1 * scale + 10
+        box = (int(rx0), int(ry1 - hud_h), int(rx0 + 540), int(ry1))
+        draw_hud(d, tel, box, fill=(16, 20, 26, 255))            # opaque: hides the sub-window
+        my0 = cy + ch + 16
+    else:
+        draw_hud(d, tel, (cx, cy + ch + 16, cx + cw, cy + ch + 16 + hud_h))
+        my0 = cy + ch + 16 + 30 + 34 * 6 + 16
     # command list: done (ticked), current (highlighted), still to come
-    my0 = cy + ch + 16 + 30 + 34 * 6 + 16
-    rounded(d, (cx, my0, cx + cw, H - 24), PANEL)
+    chats = [c for c in take.cues if c["do"] in ("chat", "voice")]
+    my1 = my0 + 60 + 38 * len(chats) if smooth else H - 24
+    rounded(d, (cx, my0, cx + cw, my1), PANEL)
     d.text((cx + 18, my0 + 10), "COMMANDS", font=F_SMALL, fill=DIM)
     y = my0 + 44
-    for c in [c for c in take.cues if c["do"] in ("chat", "voice")]:
+    for c in chats:
         done = c.get("t_end") is not None and c["t_end"] <= t
         cur = cue is not None and c is cue
         col = (120, 220, 140) if done else (ACCENT if cur else DIM)
@@ -336,6 +426,20 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
             d.ellipse([mx - 6, my - 6, mx + 6, my + 6], outline=col, width=2)
         d.text((cx + 52, y), (c.get("text") or "")[:40], font=F_REPLY, fill=WHITE if cur else col)
         y += 38
+    if smooth and H - 24 - (my1 + 16) > 160:
+        # what TALON said so far in this take, newest last
+        ly0 = my1 + 16
+        rounded(d, (cx, ly0, cx + cw, H - 24), PANEL)
+        d.text((cx + 18, ly0 + 10), "TALON LOG", font=F_SMALL, fill=DIM)
+        said = [clean_reply(n) for n in take.nar if n["t"] <= t and n.get("event_type") in LOG_EVENTS]
+        lines = []
+        for m in said:
+            lines += wrap(m, F_SMALL, cw - 40, d)[:2]
+        room = max(1, (H - 24 - ly0 - 50) // 30)
+        y = ly0 + 44
+        for ln in lines[-room:]:
+            d.text((cx + 18, y), ln, font=F_SMALL, fill=WHITE)
+            y += 30
 
     if cue is not None:
         cap = cue.get("caption") or ""

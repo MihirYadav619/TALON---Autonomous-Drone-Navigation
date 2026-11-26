@@ -808,6 +808,11 @@ def _ranges(nums) -> str:
     return ", ".join(f"{a}" if a == b else f"{a}-{b}" for a, b in out)
 
 
+ORBIT_MAX_AUTO_RADIUS = 28.0   # m, when the operator gives no radius
+CAMERA_HALF_FOV = 42.0     # deg: inside the 90 deg camera picture, a little in from its edges
+VIEW_RANGE = 90.0          # m: farther than this, labels in the feed are too small to count as "seen"
+
+
 def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optional["CanopyMap"] = None) -> Optional[Track]:
     """Pick the object the operator means, relative to the drone's pose when the
     command was given (so 'left' means the operator's left at that moment)."""
@@ -873,15 +878,22 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
             exact += 2          # a tree overhangs this roof: only land there if nothing else fits
         if spec.rank == "farthest":
             key = -key
-        cands.append((exact, key, t))
+        # what the operator can see in the camera right now comes first ("the blue car on the
+        # left" = the one on the left of the picture), remembered objects out of view after it;
+        # not for "the nearest roof to land on" (often below the camera), anchors, headings or
+        # ordinals/attributes, which rank over everything known
+        in_view = fwd > 0 and abs(bearing) <= CAMERA_HALF_FOV and dist <= VIEW_RANGE
+        ranked_all = (spec.action == "land_on" or anchors or spec.bearing is not None
+                      or (spec.ordinal or 0) > 1 or spec.attribute)
+        cands.append((exact, 0 if (in_view or ranked_all) else 1, key, t))
     if not cands:
         return None
-    cands.sort(key=lambda c: (c[0], c[1]))
+    cands.sort(key=lambda c: (c[0], c[1], c[2]))
     k = max(1, spec.ordinal or 1) - 1
     if spec.ordinal and spec.ordinal > 1:            # "the second car": ordinal among equal-quality matches
         same = [c for c in cands if c[0] == cands[0][0]]
-        return same[k][2] if k < len(same) else None
-    return cands[0][2]
+        return same[k][3] if k < len(same) else None
+    return cands[0][3]
 
 
 # ------------------------------------------------------------------ task manager
@@ -1227,6 +1239,14 @@ class VisualTaskManager:
                     self._set_state("DONE")
                     self._advance()
                 return
+            if self.state == "FACE":                     # turning to show the target before going
+                x, y, z, yaw = self._pose()
+                err = abs((yaw - self._face_yaw + math.pi) % (2 * math.pi) - math.pi)
+                if err < math.radians(8) or time.time() - self._t_state > 10:
+                    self.o.flight.hold_yaw = None
+                    self._set_state("APPROACH")
+                    self._update_motion(force=True)
+                return
             if self.state == "ORBITING":
                 if self.o.flight_mode != "ORBIT" and time.time() - self._t_state > 3:
                     self._set_state("DONE")
@@ -1335,6 +1355,19 @@ class VisualTaskManager:
         if self.spec.number is not None and self.spec.bearing is not None and \
                 abs((b - self.spec.bearing + 180) % 360 - 180) > 30:
             extra = f" Note: it is at {b:.0f}°, not {self.spec.bearing:.0f}°."
+        x, y, _, yaw = self._pose()
+        b_now = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
+        rel = (b_now - math.degrees(yaw) + 180) % 360 - 180
+        if abs(rel) > CAMERA_HALF_FOV and math.hypot(t.pos[0] - x, t.pos[1] - y) > 8.0:
+            self._say("TARGET_FOUND", f"Found {self._name(t)} {d:.0f} m away at heading {b:.0f}° "
+                                      f"({compass_name(b)}), outside the camera view; turning to face it.{extra}")
+            fl = self.o.flight
+            fl.hover()
+            fl.target_altitude = -self._pose()[2]        # turn in place at the current height
+            fl.hold_yaw = math.radians(b_now)
+            self._face_yaw = math.radians(b_now)
+            self._set_state("FACE")
+            return True
         self._say("TARGET_FOUND", f"Found {self._name(t)} {d:.0f} m away at heading {b:.0f}° "
                                   f"({compass_name(b)}).{extra}")
         self._set_state("APPROACH")
@@ -1442,13 +1475,15 @@ class VisualTaskManager:
                 if (arrived and time.time() - self._t_state > 3.0) or time.time() - self._t_state > 25:
                     self._land(f"Touching down on the {self._name(t)}.", (tx, ty) if act == "land_on" else None)
         elif act == "orbit":
-            r_min = (t.footprint or 6.0) * 0.6 + 6.0
+            r_min = min((t.footprint or 6.0) * 0.6 + 6.0, ORBIT_MAX_AUTO_RADIUS)
             if self.spec.radius is not None:
                 r = max(float(self.spec.radius), r_min)
             elif self.spec.altitude is not None and self.spec.revolutions is None:
                 r = max(10.0, self.spec.altitude)      # rule parser: "circle the car at 15 m"
             else:
-                r = max(12.0, (t.footprint or 6.0) * 0.8 + 8.0)
+                # a roof blob can grow into its neighbours' (touching roofs merge), so its
+                # footprint is not trusted beyond a typical house: keep the circle tight
+                r = float(np.clip((t.footprint or 6.0) * 0.8 + 8.0, 12.0, ORBIT_MAX_AUTO_RADIUS))
             rev = float(np.clip(self.spec.revolutions or 1.0, 0.25, 5.0))
             with self.o._state_lock:
                 self.o.flight.set_orbit_target(center_xyz=t.pos, radius=r, altitude=transit_alt,

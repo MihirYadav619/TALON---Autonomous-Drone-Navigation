@@ -7,6 +7,7 @@ import time
 import math
 import argparse
 import signal
+import json
 import threading
 from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
@@ -244,20 +245,52 @@ class CityNavOrchestrator:
         req = [airsim.ImageRequest(cam, airsim.ImageType.Scene, False, False)]
         while not self.running:          # started during setup, before the stack is running
             time.sleep(0.1)
+        last_rgb = None
         while self.running:
             try:
-                r = self._display_client.simGetImages(req, vehicle_name=self.flight.vehicle_name)
-                if not r or not r[0].image_data_uint8:
-                    time.sleep(0.05)
-                    continue
-                a = np.frombuffer(r[0].image_data_uint8, np.uint8)
-                rgb = a.reshape(r[0].height, r[0].width, -1)[:, :, :3]
-                cp, q = r[0].camera_position, r[0].camera_orientation
-                yaw = airsim.to_eularian_angles(q)[2]
-                pose = (cp.x_val, cp.y_val, cp.z_val, yaw)
+                if getattr(self, "_overlay_log", None) is not None and last_rgb is not None:
+                    # recording: the video takes the camera from the simulator's own sub-window,
+                    # so only the overlay is needed, drawn at the current pose; skipping the image
+                    # request leaves the simulator more time to render smoothly
+                    k = self._display_client.getMultirotorState(vehicle_name=self.flight.vehicle_name).kinematics_estimated
+                    yaw = airsim.to_eularian_angles(k.orientation)[2]
+                    pose = (k.position.x_val, k.position.y_val, k.position.z_val, yaw)
+                    rgb = last_rgb
+                else:
+                    r = self._display_client.simGetImages(req, vehicle_name=self.flight.vehicle_name)
+                    if not r or not r[0].image_data_uint8:
+                        time.sleep(0.05)
+                        continue
+                    a = np.frombuffer(r[0].image_data_uint8, np.uint8)
+                    rgb = a.reshape(r[0].height, r[0].width, -1)[:, :, :3]
+                    last_rgb = rgb
+                    cp, q = r[0].camera_position, r[0].camera_orientation
+                    yaw = airsim.to_eularian_angles(q)[2]
+                    pose = (cp.x_val, cp.y_val, cp.z_val, yaw)
                 with self._frame_lock:
                     depth, shown = self._latest_depth, list(self._latest_detections or [])
-                annotated = self._compose_overlay(rgb, pose, depth, shown)
+                log = getattr(self, "_overlay_log", None)
+                if log is not None:
+                    # overlay as its own RGBA layer (drawn over black and over white recovers both
+                    # colour and opacity, translucent bands included), so a recording can put it on
+                    # a smoother camera stream; the feed is the same layer on this frame
+                    ob = self._compose_overlay(np.zeros_like(rgb), pose, depth, shown).astype(np.float32)
+                    ow = self._compose_overlay(np.full_like(rgb, 255), pose, depth, shown).astype(np.float32)
+                    alpha = np.clip(1.0 - (ow - ob).mean(axis=2, keepdims=True) / 255.0, 0.0, 1.0)
+                    colour = np.where(alpha > 1e-3, ob / np.maximum(alpha, 1e-3), 0.0)
+                    annotated = (rgb * (1 - alpha) + colour * alpha).clip(0, 255).astype(np.uint8)
+                    try:
+                        t_img = time.time()
+                        name = f"ov_{log['n']:06d}.png"
+                        rgba = np.dstack([colour.clip(0, 255), alpha * 255]).astype(np.uint8)
+                        cv2.imwrite(os.path.join(log["dir"], name), rgba, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                        log["index"].write(json.dumps({"t": t_img, "yaw": yaw, "file": name}) + "\n")
+                        log["index"].flush()
+                        log["n"] += 1
+                    except Exception as e:
+                        print(f"[OverlayLog] {e}", flush=True)
+                else:
+                    annotated = self._compose_overlay(rgb, pose, depth, shown)
                 with self._frame_lock:
                     self._latest_annotated = annotated
                 self._display_fps = 0.9 * getattr(self, "_display_fps", 0.0) + 0.1 / max(
@@ -1356,6 +1389,19 @@ class CityNavOrchestrator:
                         depth[y1:y2, x1:x2] = np.minimum(depth[y1:y2, x1:x2], dist_val)
 
         return rgb, depth
+
+    def set_overlay_log(self, out_dir: Optional[str]) -> Dict[str, Any]:
+        """Start (dir) or stop (None) saving the feed overlay as timestamped RGBA layers."""
+        old = getattr(self, "_overlay_log", None)
+        self._overlay_log = None
+        if old is not None:
+            old["index"].close()
+        if not out_dir:
+            return {"logging": False, "frames": old["n"] if old else 0}
+        os.makedirs(out_dir, exist_ok=True)
+        self._overlay_log = {"dir": out_dir, "n": 0,
+                             "index": open(os.path.join(out_dir, "index.jsonl"), "a", encoding="utf-8")}
+        return {"logging": True, "dir": out_dir}
 
     def get_latest_annotated_frame(self) -> Optional[np.ndarray]:
         """Fetch latest annotated frame for MJPEG video stream."""

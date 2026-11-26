@@ -100,6 +100,14 @@ def create_app(system_orchestrator=None):
 
         return Response(event_stream(), mimetype="text/event-stream")
 
+    @app.route("/api/overlay_log", methods=["POST"])
+    def overlay_log():
+        """Recording helper: {"dir": path} starts saving the feed overlay layers, {} stops."""
+        if app.orchestrator is None or not hasattr(app.orchestrator, "set_overlay_log"):
+            return jsonify({"logging": False, "error": "no stack"}), 503
+        body = request.get_json(silent=True) or {}
+        return jsonify(app.orchestrator.set_overlay_log(body.get("dir")))
+
     @app.route("/api/chat", methods=["POST"])
     def chat_command():
         """Operator chat input endpoint."""

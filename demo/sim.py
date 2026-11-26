@@ -62,12 +62,13 @@ def down():
     time.sleep(2)
 
 
-def up(env: str, settle: float, parser: str = "gemini", paint: bool = False):
+def up(env: str, settle: float, parser: str = "gemini", paint: bool = False, res: str = "1280x720"):
     cfg = ENVS[env]
     down()
     os.makedirs(LOGS, exist_ok=True)
     print(f"[sim] launching {cfg['exe']}")
-    subprocess.Popen([cfg["exe"], "-windowed", "-ResX=1280", "-ResY=720"],
+    rx, ry = res.lower().split("x")
+    subprocess.Popen([cfg["exe"], "-windowed", f"-ResX={rx}", f"-ResY={ry}"],
                      creationflags=subprocess.DETACHED_PROCESS)
     t0 = time.time()
     while not port_open(41451):
@@ -110,5 +111,7 @@ if __name__ == "__main__":
                     help="NH: paint house numbers on the roofs and read them with the zoom camera "
                          "(default: the drone numbers the houses itself)")
     ap.add_argument("--parser", default="gemini", choices=["gemini", "rules"])
+    ap.add_argument("--res", default="1280x720",
+                    help="simulator window size; 1920x1080 for recordings (camera sub-window is larger)")
     a = ap.parse_args()
-    down() if a.cmd == "down" else up(a.env, a.settle, a.parser, a.paint)
+    down() if a.cmd == "down" else up(a.env, a.settle, a.parser, a.paint, a.res)

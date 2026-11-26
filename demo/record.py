@@ -139,7 +139,7 @@ def ffmpeg_writer(path, w, h):
     return subprocess.Popen(
         [FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(FPS), "-i", "-",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", path],
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", path],
         stdin=subprocess.PIPE)
 
 
@@ -233,10 +233,22 @@ def main():
 
     rc = 1
     try:
+        # the stack saves its feed overlay as RGBA layers; compose puts them on the smooth
+        # camera sub-window of the simulator recording
+        try:
+            r = requests.post(f"{a.base}/api/overlay_log", json={"dir": os.path.abspath(os.path.join(a.out, "overlay"))},
+                              timeout=5)
+            print(f"[record] overlay layers: {r.json()}")
+        except Exception as e:
+            print(f"[record] overlay layers not available ({e})")
         time.sleep(a.preroll)
         rc = director.run(a.scenario, a.base, a.out)
         time.sleep(a.postroll)
     finally:
+        try:
+            requests.post(f"{a.base}/api/overlay_log", json={}, timeout=5)
+        except Exception:
+            pass
         stop.set()
         cap.join(timeout=5)
         for p in (sim_out, feed_out):
