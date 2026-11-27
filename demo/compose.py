@@ -52,6 +52,8 @@ ACCENT = (64, 200, 255)
 WHITE = (240, 244, 248)
 DIM = (160, 170, 182)
 PANEL = (12, 16, 22, 238)
+GEMINI = (178, 150, 255)          # Gemini copilot lines
+LISTEN = 2.4                      # s of "listening" shown before each voice command is sent
 
 # Replies worth surfacing as captions; cadence / obstacle chatter is left out.
 REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
@@ -61,7 +63,8 @@ REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
                 "TASK_COMPLETE", "TASK_FAILED", "TARGET_NOT_FOUND", "QUERY_REPLY", "TASK_ALTITUDE",
                 "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO",
                 # map mission
-                "OVERHEAD_SNAPSHOT", "ROUTE_PLANNED", "MAP_READY", "LANE_START", "LANE_DONE", "COUNT_DONE")
+                "OVERHEAD_SNAPSHOT", "ROUTE_PLANNED", "MAP_READY", "LANE_START", "LANE_DONE", "COUNT_DONE",
+                "COPILOT")                     # Gemini copilot remarks (live Gemini output)
 
 
 HOUSE_WORD = "house"
@@ -85,6 +88,7 @@ def clean_reply(ev):
         if " (Target:" in body:
             body = body[:body.index(" (Target:")]
         return f"[{intent}] {body}"
+    m = m.replace("Gemini copilot: ", "")
     return m.replace(" [Gemini]", "").replace("[Gemini] ", "").strip()
 
 
@@ -199,10 +203,41 @@ class Take:
                 segs.append((c["t"], c["t_end"], float(c.get("speedup", 1.0)), c))
             prev = c["t_end"]
         segs.append((prev, prev + 2.0, 1.0, None))
+        # the operator speaking: LISTEN s before each voice command, always at 1x
+        for c in self.cues:
+            if c.get("do") != "voice":
+                continue
+            a, b = c.get("t_sent", c["t"]) - LISTEN, c.get("t_sent", c["t"])
+            cut = []
+            for (s0, s1, sp, cu) in segs:
+                if s1 <= a or s0 >= b:
+                    cut.append((s0, s1, sp, cu))
+                    continue
+                if s0 < a:
+                    cut.append((s0, a, sp, cu))
+                if s1 > b:
+                    cut.append((b, s1, sp, cu))
+            cut.append((a, b, 1.0, dict(c, _listening=True)))
+            segs = sorted(cut, key=lambda g: g[0])
         return segs
 
 
 # ------------------------------------------------------------------ drawing
+def draw_mic(d, x, y, col, s=1.0):
+    """Microphone glyph with its top-left at (x, y), about 26x40 px at s=1."""
+    w, h = 14 * s, 22 * s
+    d.rounded_rectangle([x + 6 * s, y, x + 6 * s + w, y + h], radius=7 * s, fill=col)
+    d.arc([x, y + 8 * s, x + 26 * s, y + 32 * s], 0, 180, fill=col, width=max(2, int(3 * s)))
+    d.line([x + 13 * s, y + 32 * s, x + 13 * s, y + 39 * s], fill=col, width=max(2, int(3 * s)))
+    d.line([x + 6 * s, y + 39 * s, x + 20 * s, y + 39 * s], fill=col, width=max(2, int(3 * s)))
+
+
+def heard_words(text, frac):
+    """The words of `text` heard so far, `frac` (0..1) of the way through the utterance."""
+    words = text.split()
+    return " ".join(words[:int(math.ceil(len(words) * max(0.0, min(1.0, frac))))])
+
+
 def rounded(draw, box, fill, r=14):
     draw.rounded_rectangle(box, radius=r, fill=fill)
 
@@ -422,44 +457,76 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
     else:
         draw_hud(d, tel, (cx, cy + ch + 16, cx + cw, cy + ch + 16 + hud_h))
         my0 = cy + ch + 16 + 30 + 34 * 6 + 16
-    # command list: done (ticked), current (highlighted), still to come
-    chats = [c for c in take.cues if c["do"] in ("chat", "voice")]
-    wrapped = {id(c): wrap(c.get("text") or "", F_REPLY, cw - 70, d)[:2] for c in chats}
-    my1 = my0 + 60 + 34 * sum(len(w) for w in wrapped.values()) + 4 * len(chats) if smooth else H - 24
-    rounded(d, (cx, my0, cx + cw, my1), PANEL)
-    d.text((cx + 18, my0 + 10), "COMMANDS", font=F_SMALL, fill=DIM)
-    y = my0 + 44
-    for c in chats:
-        done = c.get("t_end") is not None and c["t_end"] <= t
-        cur = cue is not None and c is cue
-        col = (120, 220, 140) if done else (ACCENT if cur else DIM)
-        mx, my = cx + 30, y + 19                                      # marker centre
-        if done:                                                      # tick
-            d.line([(mx - 9, my), (mx - 3, my + 7), (mx + 10, my - 8)], fill=col, width=4)
-        elif cur:                                                     # play triangle
-            d.polygon([(mx - 7, my - 10), (mx - 7, my + 10), (mx + 10, my)], fill=col)
-        else:                                                         # open circle
-            d.ellipse([mx - 6, my - 6, mx + 6, my + 6], outline=col, width=2)
-        for ln in wrapped[id(c)]:
-            d.text((cx + 52, y), ln, font=F_REPLY, fill=WHITE if cur else col)
-            y += 34
-        y += 4
-    if smooth and H - 24 - (my1 + 16) > 160:
-        # what TALON said so far in this take, newest last
-        ly0 = my1 + 16
-        rounded(d, (cx, ly0, cx + cw, H - 24), PANEL)
-        d.text((cx + 18, ly0 + 10), "TALON LOG", font=F_SMALL, fill=DIM)
-        said = [clean_reply(n) for n in take.nar if n["t"] <= t and n.get("event_type") in LOG_EVENTS]
-        lines = []
-        for m in said:
-            lines += wrap(m, F_SMALL, cw - 40, d)[:2]
-        room = max(1, (H - 24 - ly0 - 50) // 30)
-        y = ly0 + 44
-        for ln in lines[-room:]:
-            d.text((cx + 18, y), ln, font=F_SMALL, fill=WHITE)
+    # mission chat: only what has been said so far (operator, Gemini copilot, TALON), newest last;
+    # nothing about commands still to come
+    ly0 = my0
+    rounded(d, (cx, ly0, cx + cw, H - 24), PANEL)
+    d.text((cx + 18, ly0 + 10), "MISSION CHAT", font=F_SMALL, fill=DIM)
+    items = [(c.get("t_sent", c["t"]), "You", c.get("text") or "") for c in take.cues
+             if c.get("do") in ("voice", "chat") and c.get("t_sent", c["t"]) <= t]
+    items += [(n["t"], "Gemini" if n.get("event_type") == "COPILOT" else "TALON", clean_reply(n))
+              for n in take.nar if n["t"] <= t and n.get("event_type") in LOG_EVENTS + ("COPILOT",)]
+    items.sort(key=lambda i: i[0])
+    who_col = {"You": WHITE, "Gemini": GEMINI, "TALON": ACCENT}
+    blocks = []
+    for _, who, msg in items:
+        body = f'"{msg}"' if who == "You" else msg
+        blocks.append((who, wrap(body, F_SMALL, cw - 130, d)[:3]))
+    room = H - 24 - (ly0 + 48)
+    used, shown = 0, []
+    for who, lines in reversed(blocks):
+        need = 30 * len(lines) + 8
+        if used + need > room:
+            break
+        shown.append((who, lines))
+        used += need
+    y = ly0 + 46
+    for who, lines in reversed(shown):
+        if who == "You":
+            draw_mic(d, cx + 20, y + 3, WHITE, 0.62)
+            d.text((cx + 44, y), "You", font=F_SMALL, fill=WHITE)
+        else:
+            d.text((cx + 18, y), who, font=F_SMALL, fill=who_col[who])
+        for ln in lines:
+            d.text((cx + 112, y), ln, font=F_SMALL, fill=WHITE if who == "TALON" else who_col[who])
             y += 30
+        y += 8
 
-    if cue is not None:
+    if cue is not None and cue.get("do") == "voice":
+        # the operator speaks the command; TALON (and the Gemini copilot) answer underneath
+        y0 = sy + sh + 16
+        rounded(d, (sx, y0, sx + sw, H - 24), (8, 10, 14, 235))
+        text = cue.get("text") or ""
+        if cue.get("_listening"):
+            k = (t - (cue.get("t_sent", cue["t"]) - LISTEN)) / LISTEN       # 0..1 through the window
+            pulse = 0.5 + 0.5 * math.sin(t * 9.0)
+            draw_mic(d, sx + 28, y0 + 22, (255, int(90 + 80 * pulse), int(90 + 80 * pulse)), 1.1)
+            heard = heard_words(text, (k - 0.15) / 0.8)
+            if not heard:
+                line = "Listening\u2026"
+            elif heard != text:
+                line = '"' + heard + "\u2026"
+            else:
+                line = '"' + heard + '"'
+            for i, ln in enumerate(wrap(line, F_CAP, sw - 120, d)[:2]):
+                d.text((sx + 76, y0 + 18 + 46 * i), ln, font=F_CAP, fill=WHITE)
+        else:
+            draw_mic(d, sx + 28, y0 + 22, (120, 220, 140), 1.1)
+            y = y0 + 18
+            for ln in wrap(f'"{text}"', F_CAP, sw - 120, d)[:2]:
+                d.text((sx + 76, y), ln, font=F_CAP, fill=WHITE)
+                y += 46
+            replies = [n for n in take.nar if cue.get("t_sent", cue["t"]) - 0.5 <= n["t"] <= t]
+            if cue.get("_waiting") or not replies:
+                who, reply, col = "TALON", "understanding the command\u2026", DIM
+            else:
+                n = replies[-1]
+                gem = n.get("event_type") == "COPILOT"
+                who, reply, col = ("Gemini" if gem else "TALON"), clean_reply(n), (GEMINI if gem else ACCENT)
+            for ln in wrap(f"{who}: {reply}", F_REPLY, sw - 60, d)[:3]:
+                d.text((sx + 28, y), ln, font=F_REPLY, fill=col)
+                y += 36
+    elif cue is not None:
         cap = cue.get("caption") or ""
         replies = [n for n in take.nar if cue.get("t_sent", cue["t"]) - 0.5 <= n["t"] <= t]
         reply = clean_reply(replies[-1]) if replies else ""
@@ -526,7 +593,7 @@ def write_take(enc, take, stats):
                 continue
             out_elapsed = j / FPS
             alpha = 0.0
-            if cue is not None and cue.get("section"):
+            if cue is not None and cue.get("section") and not cue.get("_listening") and not cue.get("_waiting"):
                 alpha = 1.0 if out_elapsed < 1.2 else max(0.0, 1 - (out_elapsed - 1.2) / 0.5)
             enc.stdin.write(LAYOUT["render"](base, fd, take, t, cue, speed, alpha, take.label).tobytes())
             stats["frames"] += 1
@@ -592,7 +659,8 @@ def main():
                      "returning 503 (overloaded) errors during recording."])
     hold(card("How this video was made", [
         "Real-time runs of the TALON stack in AirSim, captured from the simulator window.",
-        "Operator commands are typed text sent to the cockpit API at scripted times (no audio).",
+        "Commands enter through TALON's voice-command route as transcripts (no audio recorded).",
+        "Gemini copilot remarks are live Gemini output, written from the drone's own measurements.",
         *parser_lines,
         "The stack plans and flies on its own; every reply shown is its own output.",
         "Long transit stretches are sped up and marked on screen (e.g. 3x).",

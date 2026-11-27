@@ -20,13 +20,13 @@ import requests
 
 # This worktree runs its own simulator + stack beside the main demo checkout:
 # AirSim RPC on RPC_PORT (via its own settings file) and the dashboard on DASH_PORT.
-RPC_PORT = int(os.environ.get("TALON_RPC_PORT", "41461"))
-DASH_PORT = int(os.environ.get("TALON_DASH_PORT", "5010"))
+RPC_PORT = int(os.environ.get("TALON_RPC_PORT", "41471"))
+DASH_PORT = int(os.environ.get("TALON_DASH_PORT", "5020"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 AR511 = os.path.dirname(REPO)
-LOGS = os.path.join(AR511, "demo_output", "logs_map")
+LOGS = os.path.join(AR511, "demo_output", os.environ.get("TALON_LOG_DIR", "logs_nh4"))
 PIDS = os.path.join(LOGS, "pids.json")
 SETTINGS = os.path.join(LOGS, "airsim_settings.json")
 
@@ -140,7 +140,7 @@ def up(env: str, settle: float, parser: str = "gemini", paint: bool = False, res
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["up", "down"])
-    ap.add_argument("--env", default="city", choices=sorted(ENVS))
+    ap.add_argument("--env", default="neighborhood", choices=sorted(ENVS))
     ap.add_argument("--settle", type=float, default=8.0)
     ap.add_argument("--paint", action="store_true",
                     help="NH: paint house numbers on the roofs and read them with the zoom camera "

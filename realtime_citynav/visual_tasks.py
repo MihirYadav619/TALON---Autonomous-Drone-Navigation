@@ -639,7 +639,7 @@ class HouseMap:
             hi = h >= np.percentile(h, 60)                 # upper roof, away from eaves and walls
         xy = np.column_stack([(ii + 0.5 - self.HALF) * self.RES, (jj + 0.5 - self.HALF) * self.RES])
         if canopy is not None:                             # no branches over the touch-down point
-            clear = np.array([canopy.height_near(p, 2.5) < hh - 0.5 for p, hh in zip(xy, h)])
+            clear = np.array([canopy.height_near(p, 2.5 if _city() else 4.0) < hh - 0.5 for p, hh in zip(xy, h)])
             hi &= clear
             if not hi.any():
                 return None
@@ -947,7 +947,15 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
 STANDOFF = {"house": 14.0, "car": 7.0, "swimming pool": 7.0, "tree": 7.0, "fountain": 10.0, "bus stop": 7.0}
 CLEARANCE = 6.0          # metres above an object's top when hovering over / landing on it
 MIN_ALT = 9.0            # lowest hover height
-SAFE_ALT = 18.0          # transit / orbit height: above the Neighborhood tree canopy (12-15 m)
+SAFE_ALT = 18.0          # City transit / orbit height
+# Neighborhood: trees reach ~24 m (nh_four2 telemetry: tree contacts at 18 m on the orbit and the
+# roof approach). Every transit, hover, goto and orbit stays above them; only a roof landing
+# goes lower, straight down onto a spot with no canopy over it.
+NH_SAFE_ALT = float(os.environ.get("TALON_NH_SAFE_ALT", "28"))
+
+
+def _safe_alt() -> float:
+    return SAFE_ALT if _city() else NH_SAFE_ALT
 
 
 class VisualTaskManager:
@@ -977,8 +985,12 @@ class VisualTaskManager:
         print(f"[Task] {event}: {msg}")
 
     def _set_state(self, s: str):
+        prev = getattr(self, "state", None)
         self.state = s
         self._t_state = time.time()
+        if s == "DONE" and getattr(self, "_looked_seq", None) != getattr(self, "_task_seq", 0)                 and self.spec is not None and not self.queue and self.spec.action in ("goto", "hover_over", "fly_over", "orbit", "turn", "face"):
+            self._looked_seq = self._task_seq
+            self._copilot_look_ahead(5.0 if self.spec.action in ("turn", "face") else 1.0)
 
     def _pose(self):
         return self.o.flight.get_pose()
@@ -1089,6 +1101,8 @@ class VisualTaskManager:
             self._climb_say = False
             self._reach_tries = 0
             self._orbit_bumps, self._orbit_hist = 0, []
+            self._briefed = False
+            self._task_seq = getattr(self, "_task_seq", 0) + 1
             self.o.active_target_name = spec.describe() or None
             if spec.action in ("stop", "cancel"):
                 self.queue = []
@@ -1191,7 +1205,7 @@ class VisualTaskManager:
                 return
             if spec.action == "return_home":
                 x, y, z, _ = self.ref_pose
-                alt = max(-z, SAFE_ALT, self.canopy.height_along((x, y), (0.0, 0.0), 4.0) + 3.0)
+                alt = max(-z, _safe_alt(), self.canopy.height_along((x, y), (0.0, 0.0), 4.0) + 3.0)
                 self.goal = np.array([0.0, 0.0, -alt])
                 fl.set_target(self.goal)
                 self._set_state("MOVE")
@@ -1425,6 +1439,7 @@ class VisualTaskManager:
         x, y, _, yaw = self._pose()
         b_now = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
         rel = (b_now - math.degrees(yaw) + 180) % 360 - 180
+        self._copilot_brief(t)
         if abs(rel) > CAMERA_HALF_FOV and math.hypot(t.pos[0] - x, t.pos[1] - y) > 8.0:
             self._say("TARGET_FOUND", f"Found {self._name(t)} {d:.0f} m away at heading {b:.0f}° "
                                       f"({compass_name(b)}), outside the camera view; turning to face it.{extra}")
@@ -1461,7 +1476,7 @@ class VisualTaskManager:
         arrived = self.goal is not None and np.linalg.norm(np.array([x, y, z]) - self.goal) < 2.0 \
             and self.o.flight.last_cmd_velocity is not None and np.linalg.norm(self.o.flight.last_cmd_velocity) < 0.8
 
-        transit_alt = min(max(SAFE_ALT, top + CLEARANCE), MAX_FLIGHT_ALT)
+        transit_alt = min(max(_safe_alt(), top + CLEARANCE), MAX_FLIGHT_ALT)
         if self.state == "APPROACH" and t.cls == "house" and _city() and top + CLEARANCE > MAX_FLIGHT_ALT \
                 and act in ("land_on", "hover_over", "fly_over", "orbit") and alt >= MAX_FLIGHT_ALT - 6.0:
             tries = getattr(self, "_reach_tries", 0)
@@ -1498,6 +1513,13 @@ class VisualTaskManager:
             transit_alt = max(transit_alt, self.canopy.height_along((x, y), t.pos, 4.0) + 3.0)
             transit_alt += getattr(self, "_climb_bonus", 0.0)
             self._transit_alt = transit_alt
+            if not _city() and alt < transit_alt - 2.5 and dist > 6.0:
+                if getattr(self, "_climb_xy", None) is None:
+                    self._climb_xy = (x, y)
+                    self._say("TASK_PROGRESS", f"Climbing to {transit_alt:.0f} m first to clear the trees.")
+                self._send_goal(np.array([self._climb_xy[0], self._climb_xy[1], -transit_alt]), force)
+                return
+            self._climb_xy = None
         else:
             transit_alt = max(transit_alt, getattr(self, "_transit_alt", 0.0))
         if act == "goto":
@@ -1514,7 +1536,7 @@ class VisualTaskManager:
                     low = self._safe_low_alt(self._stand_xy, over_alt, transit_alt)
                     # stop where the (downward-tilted) camera still shows the target: from `low`
                     # metres up, that is about (height above it) / tan(36 deg) away
-                    need = min(max(stand, (low - top) / math.tan(math.radians(36.0))), 40.0)
+                    need = min(max(stand, (low - top) / math.tan(math.radians(36.0 if _city() else 50.0))), 40.0)
                     away = np.array(self._stand_xy) - t.pos[:2]
                     if need > stand + 1.0 and np.linalg.norm(away) > 1e-3:
                         self._stand_xy = t.pos[:2] + away / np.linalg.norm(away) * need
@@ -1559,6 +1581,9 @@ class VisualTaskManager:
                         self._set_state("BEYOND")
                         self._send_goal(np.array([t.pos[0] + 15 * d[0], t.pos[1] + 15 * d[1], -transit_alt]), True)
                         self._say("TASK_PROGRESS", f"Passing over the {self._name(t)}.")
+                    elif act == "land_on" and not _city():
+                        self._land(f"Above a clear part of the {self._name(t)} roof; descending straight down.",
+                                   (tx, ty), roof_alt=top)
                     else:
                         self._set_state("DESCEND")
                         self._send_goal(np.array([tx, ty, -(top + 2.5)]), True)
@@ -1596,10 +1621,123 @@ class VisualTaskManager:
                 self.o.flight.set_orbit_target(center_xyz=t.pos, radius=r, altitude=transit_alt,
                                                speed=3.0, facing="INWARD", revolutions=rev, direction="CCW",
                                                target_name=t.cls)
+                self.o.flight.target_altitude = transit_alt   # hold this height when the orbit ends
                 self.o.flight_mode = "ORBIT"
             self._set_state("ORBITING")
             laps = "once" if rev == 1 else (f"{rev:g} times")
             self._say("ORBIT_STARTED", f"Circling the {self._name(t)} {laps} at {r:.0f} m radius, {transit_alt:.0f} m altitude.")
+
+    # -------------------------------------------------------------- Gemini copilot
+    def _copilot(self):
+        cp = getattr(self, "_copilot_obj", None)
+        if cp is None:
+            llm = getattr(self.o, "llm_cmd", None)
+            if llm is None or _city():
+                return None
+            from realtime_citynav.copilot import Copilot
+            cp = self._copilot_obj = Copilot(llm.client, self.o.narrator)
+        return cp
+
+    def _tallest_mapped(self) -> float:
+        c = self.canopy
+        seen = c.cnt >= CanopyMap.MIN_HITS            # robust: ignore the odd noisy cell
+        return float(np.percentile(c.top[seen], 99)) if seen.sum() >= 20 else 0.0
+
+    @staticmethod
+    def _rel_side(rel_deg: float) -> str:
+        a = abs(rel_deg)
+        return "front" if a <= 45 else ("behind" if a >= 135 else ("right" if rel_deg > 0 else "left"))
+
+    def _copilot_brief(self, t: Track):
+        """Facts the planner uses for this target -> Gemini -> one heads-up line."""
+        cp = self._copilot()
+        if cp is None or self._briefed or self.spec is None:
+            return
+        self._briefed = True
+        try:
+            x, y, z, yaw = self._pose()
+            alt, top = -z, -t.top_z
+            d = math.hypot(t.pos[0] - x, t.pos[1] - y)
+            b = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
+            rel = (b - math.degrees(yaw) + 180) % 360 - 180
+            route = self.canopy.height_along((x, y), t.pos, 4.0)   # same strip the planner uses
+            around = self.canopy.height_near(t.pos, 10.0)
+            cruise = min(max(_safe_alt(), top + CLEARANCE, route + 3.0), MAX_FLIGHT_ALT)
+            act = self.spec.action
+            facts = {
+                "operator_command": self.spec.raw or self.spec.describe(),
+                "task": act, "target": self._name(t),
+                "target_distance_m": round(d), "target_direction": self._rel_side(rel),
+                "target_in_camera_view": abs(rel) <= CAMERA_HALF_FOV,
+                "drone_altitude_m": round(alt),
+                "tallest_tree_canopy_mapped_so_far_m": round(self._tallest_mapped()),
+                "tallest_canopy_along_route_m": round(route),
+                "tallest_canopy_within_10m_of_target_m": round(around),
+                "plan": {"cruise_altitude_m": round(cruise),
+                         "climb_vertically_first": alt < cruise - 2.5,
+                         "turn_to_face_target_first": abs(rel) > CAMERA_HALF_FOV and d > 8.0},
+            }
+            if act in ("hover_over", "goto"):
+                facts["plan"]["hold_altitude_m"] = round(cruise)
+            elif act == "orbit":
+                r = float(np.clip((t.footprint or 6.0) * 0.8 + 8.0, 12.0, ORBIT_MAX_AUTO_RADIUS))
+                ring = max(self.canopy.height_near((t.pos[0] + r * math.cos(a), t.pos[1] + r * math.sin(a)), 4.0)
+                           for a in np.linspace(0, 2 * math.pi, 24, endpoint=False))
+                facts["plan"].update({"orbit_radius_m": round(r), "orbit_altitude_m": round(cruise),
+                                      "tallest_canopy_on_orbit_circle_m": round(ring)})
+            elif act == "land_on":
+                facts["roof_height_m"] = round(top)
+                facts["plan"].update({"landing": "fly level above the trees to a roof spot with no canopy "
+                                                 "within 4 m, then descend straight down (2 m/s, 0.6 m/s "
+                                                 "for the last 6 m)"})
+            seq = self._task_seq
+            cp.brief(facts, lambda: self._task_seq == seq)
+        except Exception as e:
+            print(f"[Copilot] brief facts failed: {e}")
+
+    def _copilot_look_ahead(self, delay: float):
+        cp = self._copilot()
+        if cp is None:
+            return
+        seq, done = self._task_seq, self.spec
+
+        def later():
+            time.sleep(delay)
+            if self._task_seq != seq:                  # the operator already moved on
+                return
+            try:
+                x, y, z, yaw = self._pose()
+                objs = []
+                for t in self._tracks():
+                    if t.cls not in ("house", "car", "swimming pool", "fountain"):
+                        continue
+                    d = math.hypot(t.pos[0] - x, t.pos[1] - y)
+                    if d > 90:
+                        continue
+                    b = math.degrees(math.atan2(t.pos[1] - y, t.pos[0] - x)) % 360
+                    rel = (b - math.degrees(yaw) + 180) % 360 - 180
+                    from realtime_citynav.semantic_nh import display
+                    col = t.colour if t.cls in ("car", "house") and t.colour else ""
+                    o = {"object": f"{col + ' ' if col else ''}{display(t.cls)}", "distance_m": round(d),
+                         "direction": self._rel_side(rel)}
+                    if t.cls == "house":
+                        o["roof_height_m"] = round(-t.top_z)
+                        o["canopy_over_roof"] = bool(self.canopy.height_near(t.pos, 5.0) > -t.top_z - 1.0)
+                    objs.append(((o["direction"] != "front", d), o))
+                # what the camera faces first (that is where the operator looks next), then by distance
+                objs = [o for _, o in sorted(objs, key=lambda p: p[0])[:8]]
+                ahead = (x + 15 * math.cos(yaw), y + 15 * math.sin(yaw))
+                facts = {"task_just_finished": done.raw or done.describe(),
+                         "drone_altitude_m": round(-z),
+                         "safety_rule": "the drone always cruises at least 3 m above the mapped canopy "
+                                        "on its route and climbs vertically before moving",
+                         "tallest_canopy_15m_ahead_m": round(self.canopy.height_near(ahead, 8.0)),
+                         "tallest_tree_canopy_mapped_so_far_m": round(self._tallest_mapped()),
+                         "objects_mapped_nearby": objs}
+                cp.look_ahead(facts, lambda: self._task_seq == seq)
+            except Exception as e:
+                print(f"[Copilot] look-ahead facts failed: {e}")
+        threading.Thread(target=later, daemon=True).start()
 
     def _name(self, t: Track) -> str:
         col = self.spec.colour if (self.spec and self.spec.colour) else t.colour
@@ -1642,7 +1780,10 @@ class VisualTaskManager:
         return self.canopy.height_near(xy, radius)
 
     def _safe_low_alt(self, xy, low: float, high: float) -> float:
-        """Lowest safe hover height over xy: `low`, raised to 3 m above any canopy within 4 m."""
+        """Lowest safe hover height over xy: `low`, raised to 3 m above any canopy within 4 m.
+        Neighborhood: never below the tree-safe height (hover over the trees, not between them)."""
+        if not _city():
+            return max(low, high, NH_SAFE_ALT)
         return max(low, self.canopy.height_near(xy, 4.0) + 3.0)
 
     def _finish(self, msg: str):
@@ -1655,7 +1796,7 @@ class VisualTaskManager:
         self._say("TASK_COMPLETE", msg)
         self._advance()
 
-    def _land(self, msg: str, xy=None):
+    def _land(self, msg: str, xy=None, roof_alt: Optional[float] = None):
         """Straight vertical descent at 0.6 m/s over the current point, commanded directly
         (the cruise controller's obstacle field treats the roof as an obstacle and pushes
         the drone away). Touchdown = descent stalls AND the airframe reports contact; then
@@ -1676,7 +1817,9 @@ class VisualTaskManager:
             while time.time() - t0 < 60:
                 if self.state != "LANDING" or self.o.flight_mode != "LANDING":
                     return                               # operator gave a new command
-                fl.descend_tick(x0, y0, 0.6)
+                # 2 m/s while well above the roof, 0.6 m/s for the last 6 m
+                high = roof_alt is not None and -self._pose()[2] > roof_alt + 6.0
+                fl.descend_tick(x0, y0, 2.0 if high else 0.6)
                 time.sleep(0.1)
                 hist.append((time.time(), self._pose()[2]))
                 hist = [h for h in hist if h[0] > time.time() - 1.2]
