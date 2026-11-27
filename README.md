@@ -264,7 +264,7 @@ Full list: [`demo/PROMPTS.md`](demo/PROMPTS.md).
 ### Setup
 
 ```bash
-git clone https://github.com/MihirYadav619/TALON-Autonomous-Drone-Navigation.git TALON
+git clone https://github.com/MihirYadav619/TALON---Autonomous-Drone-Navigation.git TALON
 cd TALON
 python -m venv .venv
 .venv\Scripts\activate
