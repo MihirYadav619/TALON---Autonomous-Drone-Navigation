@@ -208,6 +208,23 @@ def apply_environment_preset(cfg: SystemConfig, env_name: str, perception_engine
             "bench": [20.0, -5.0, 0.0],
         }
 
+    elif normalized in ("inspection", "windfarm", "wind"):
+        cfg.env.name = "inspection"
+        cfg.env.description = "AirSim inspection site: wind turbines, power line, solar farm"
+        cfg.airsim.image_width = 640
+        cfg.airsim.image_height = 360
+        cfg.flight.takeoff_altitude = 10.0
+        cfg.env.takeoff_altitude = 10.0
+        cfg.flight.cruise_speed = 5.0
+        cfg.env.cruise_speed = 5.0
+        cfg.flight.obstacle_distance_threshold = 3.0
+        cfg.env.obstacle_distance_threshold = 3.0
+        cfg.env.perception_engine = "segmentation"
+        cfg.perception.model_name = "yolov8n.pt"
+        cfg.perception.default_classes = ["wind turbine", "power tower", "solar panel", "person", "car"]
+        cfg.env.default_classes = cfg.perception.default_classes
+        cfg.env.default_landmarks = {}
+
     elif normalized in ("blocks", "block", "geometric"):
         cfg.env.name = "blocks"
         cfg.env.description = "AirSim Blocks geometric benchmark arena"

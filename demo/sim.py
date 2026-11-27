@@ -49,6 +49,13 @@ ENVS = {
         "proc": "CityEnviron.exe",
         "engine": "segmentation",
     },
+    "inspection": {
+        # BashMocha/Prompting-LLMs-for-Aerial-Navigation release scene (UE5 Blocks build):
+        # two wind turbines, a solar farm, three power-line towers, a car and a crowd
+        "exe": os.path.join(AR511, "AirSimInspection_dl", "Blocks", "Binaries", "Win64", "Blocks.exe"),
+        "proc": "Blocks.exe",
+        "engine": "segmentation",
+    },
     "neighborhood": {
         "exe": os.path.join(AR511, "AirSimNH", "WindowsNoEditor", "AirSimNH.exe"),
         "proc": "AirSimNH.exe",

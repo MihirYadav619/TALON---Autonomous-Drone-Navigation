@@ -136,7 +136,7 @@ class CityNavOrchestrator:
                     if getattr(self.perception, "engine", "") == "segmentation":
                         from realtime_citynav.perception import setup_airsim_segmentation
                         setup_airsim_segmentation(self._camera_client)
-                    if self.config.env.name in ("neighborhood", "city"):
+                    if self.config.env.name in ("neighborhood", "city", "inspection"):
                         self._setup_visual_tasks()
                     break
                 except Exception as e:
@@ -185,6 +185,10 @@ class CityNavOrchestrator:
                       f"{len(self.mission.lanes)} lanes in the prepared map).")
             except Exception as e:
                 print(f"[Orchestrator] Map mission disabled ({e}).")
+        elif self.config.env.name == "inspection":
+            from realtime_citynav.wind_mission import WindMission
+            self.mission = WindMission(self)
+            print(f"[Orchestrator] Inspection mission ready ({len(self.mission.assets)} assets on site).")
         # LLM command understanding (language -> plan only; the camera still finds everything)
         self.llm_cmd = None
         if not self.config.mock_gemini and self.config.cognitive.api_key:
@@ -245,6 +249,8 @@ class CityNavOrchestrator:
             tb = self.tasks.telemetry().get("target_bearing")
             if tb is not None:
                 marks.append((tb, "T", (0, 255, 0)))
+            if mission is not None and hasattr(mission, "annotate"):
+                mission.annotate(annotated, pose, marks)
             self.semantic.draw_heading_tape(annotated, pose[3], marks)
             rd = getattr(self.tasks, "reader", None)
             if rd is not None and rd.last_view is not None:      # zoom camera picture-in-picture
@@ -1581,7 +1587,7 @@ def main():
     parser = argparse.ArgumentParser(description="Real-Time Autonomous CityNav Drone System")
     parser.add_argument("--airsim-ip", "--ip", dest="airsim_ip", type=str, default="", help="AirSim host IP address")
     parser.add_argument("--airsim-port", dest="airsim_port", type=int, default=0, help="AirSim RPC port")
-    parser.add_argument("--env", "--environment", dest="environment", type=str, default="city", choices=["city", "neighborhood", "nh", "blocks", "geometric"], help="Simulation environment preset (city, neighborhood/nh, blocks)")
+    parser.add_argument("--env", "--environment", dest="environment", type=str, default="city", choices=["city", "neighborhood", "nh", "blocks", "geometric", "inspection"], help="Simulation environment preset (city, neighborhood/nh, blocks)")
     parser.add_argument("--engine", "--perception", dest="perception_engine", type=str, default="auto", choices=["auto", "coco", "color", "segmentation", "yolo_world"], help="Perception engine backend")
     parser.add_argument("--vehicle-name", dest="vehicle_name", type=str, default="", help="AirSim vehicle name")
     parser.add_argument("--mock", action="store_true", help="Force kinematic simulation mock mode")

@@ -87,6 +87,23 @@ CITY_OBJECT_CLASSES = {
     "car": (60, 3), "house": (2500, 9), "fountain": (150, 5), "tree": (300, 3), "bus stop": (60, 3),
     "bench": (25, 3), "bin": (20, 3),
 }
+# Inspection scene (BashMocha AirSimInspection): wind farm, power line, solar farm. Classes by
+# mesh/actor name; "house" and "tree" exist only so the shared task code finds their ids.
+INSPECTION_CLASS_DEFS: List[Tuple[int, str, List[str]]] = [
+    (1, "car", ["StaticMeshActor_10"]),
+    (2, "house", ["BP_Small_Building.*"]),
+    (3, "solar panel", ["StaticMeshActor_146"]),
+    (4, "tree", []),
+    (7, "wind turbine", ["BP_Wind_Turbines.*", "StaticMeshActor_2"]),
+    (8, "power tower", ["SM_Electric_trellis.*", "SM_Electric_Trellis_Part.*"]),
+    (9, "person", ["rp_.*", "StaticMeshActor_6"]),
+    (10, "substation", ["SM_Electric_Pillar.*", "SM_Electric_pillar.*", "SM_Control_Unit.*",
+                        "SM_Electric_Hanging_part.*", "SM_Wire_Connector.*"]),
+]
+INSPECTION_OBJECT_CLASSES = {
+    "wind turbine": (400, 5), "power tower": (150, 5), "solar panel": (300, 9), "person": (8, 5),
+    "car": (30, 3), "substation": (300, 9),
+}
 # what an internal class is called on screen and in replies
 DISPLAY = {"house": "house"}
 ENV = "neighborhood"
@@ -98,6 +115,9 @@ def use_environment(env: str) -> None:
     ENV = env
     if env == "city":
         CLASS_DEFS, OBJECT_CLASSES = CITY_CLASS_DEFS, CITY_OBJECT_CLASSES
+        DISPLAY["house"] = "building"
+    elif env == "inspection":
+        CLASS_DEFS, OBJECT_CLASSES = INSPECTION_CLASS_DEFS, INSPECTION_OBJECT_CLASSES
         DISPLAY["house"] = "building"
     NAME_TO_ID = {name: cid for cid, name, _ in CLASS_DEFS}
 
