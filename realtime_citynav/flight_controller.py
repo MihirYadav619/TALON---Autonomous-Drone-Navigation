@@ -240,6 +240,7 @@ class RealtimeFlightController:
             self.orbit_center = None
             self.orbit_completed = False
             self.trajectory_path = None
+            self.is_pursuing = False
             self.target_position = None
             self.hold_yaw = None
             self.last_avoidance_direction = None
@@ -257,6 +258,7 @@ class RealtimeFlightController:
         with self._lock:
             self.is_orbiting = False
             self.is_following_path = False
+            self.is_pursuing = False
             # A finished orbit must not make every later target count as reached.
             self.orbit_completed = False
             self.hold_yaw = None
@@ -355,6 +357,74 @@ class RealtimeFlightController:
             self.is_hovering = False
             self.target_position = None
             self.orbit_completed = False
+
+    def set_pursuit_path(self, waypoints: List[Any], speed: float, lookahead: float = 14.0,
+                         corner_radius: float = 18.0) -> None:
+        """Fly a long route smoothly: the corners of the polyline are rounded into arcs, the
+        route is resampled every metre and followed with pure pursuit (aim at a point
+        `lookahead` metres further along), heading along the route. Speed is constant except
+        for braking into the end of the route."""
+        pts = [np.asarray(w, dtype=float).flatten()[:3] for w in waypoints]
+        if len(pts) < 2:
+            return
+        path = [pts[0]]
+        for i in range(1, len(pts) - 1):
+            a, b, c = pts[i - 1], pts[i], pts[i + 1]
+            u, v = b[:2] - a[:2], c[:2] - b[:2]
+            lu, lv = float(np.linalg.norm(u)), float(np.linalg.norm(v))
+            if lu < 1e-3 or lv < 1e-3:
+                continue
+            u, v = u / lu, v / lv
+            turn = math.acos(float(np.clip(np.dot(u, v), -1.0, 1.0)))
+            if turn < math.radians(5):
+                path.append(b)
+                continue
+            # tangent points at distance d from the corner, arc between them
+            d = min(corner_radius * math.tan(turn / 2), 0.45 * lu, 0.45 * lv)
+            r = d / max(math.tan(turn / 2), 1e-6)
+            p0, p1 = b.copy(), b.copy()
+            p0[:2], p1[:2] = b[:2] - u * d, b[:2] + v * d
+            side = 1.0 if (u[0] * v[1] - u[1] * v[0]) > 0 else -1.0
+            n0 = np.array([-u[1], u[0]]) * side
+            ctr = p0[:2] + n0 * r
+            a0 = math.atan2(p0[1] - ctr[1], p0[0] - ctr[0])
+            a1 = math.atan2(p1[1] - ctr[1], p1[0] - ctr[0])
+            da = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+            k = max(2, int(abs(da) * r / 1.0))
+            for j in range(k + 1):
+                ang = a0 + da * j / k
+                q = b.copy()
+                q[:2] = ctr + r * np.array([math.cos(ang), math.sin(ang)])
+                q[2] = p0[2] + (p1[2] - p0[2]) * j / k
+                path.append(q)
+        path.append(pts[-1])
+        # resample every metre
+        dense = [path[0]]
+        for a, b in zip(path[:-1], path[1:]):
+            L = float(np.linalg.norm(b - a))
+            for j in range(1, max(1, int(L)) + 1):
+                dense.append(a + (b - a) * j / max(1, int(L)))
+        P = np.array(dense)
+        seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        with self._lock:
+            self.pursuit_path = P
+            self.pursuit_s = np.concatenate([[0.0], np.cumsum(seg)])
+            self.pursuit_idx = 0
+            self.pursuit_speed = min(self.max_speed, float(speed))
+            self.pursuit_lookahead = float(lookahead)
+            self.is_pursuing = True
+            self.is_following_path = False
+            self.is_orbiting = False
+            self.is_hovering = False
+            self.target_position = None
+            self.hold_yaw = None
+            self.orbit_completed = False
+
+    def pursuit_progress(self) -> Optional[float]:
+        """Metres flown along the current pursuit route (None when not on one)."""
+        if not getattr(self, "is_pursuing", False):
+            return None
+        return float(self.pursuit_s[self.pursuit_idx])
 
     def get_orbit_telemetry(self) -> Dict[str, Any]:
         """Get live telemetry specific to active orbit or waypoint trajectory."""
@@ -607,6 +677,35 @@ class RealtimeFlightController:
                         target_yaw = math.atan2(v_des_xy[1], v_des_xy[0])
 
                     dist_to_target = abs(r_curr - self.orbit_radius)
+        elif getattr(self, "is_pursuing", False):
+            P, S = self.pursuit_path, self.pursuit_s
+            i0 = self.pursuit_idx
+            win = P[i0:i0 + 60]
+            i = i0 + int(np.argmin(np.linalg.norm(win[:, :2] - curr_pos[:2], axis=1)))
+            self.pursuit_idx = i
+            remaining = float(S[-1] - S[i]) + float(np.linalg.norm(P[i, :2] - curr_pos[:2])) * (i == len(P) - 1)
+            j = min(int(np.searchsorted(S, S[i] + self.pursuit_lookahead)), len(P) - 1)
+            carrot = P[j]
+            to = carrot[:2] - curr_pos[:2]
+            dist_xy = float(np.linalg.norm(to))
+            # brake into the end of the route (accel-limited), never below a crawl until there
+            v_end = math.sqrt(2.0 * 0.6 * self.MAX_ACCEL_XY * max(remaining, 0.0)) if not self.mock else 99.0
+            speed = min(self.pursuit_speed, max(0.6, v_end))
+            v_des_xy = (to / max(dist_xy, 1e-4)) * speed
+            delta_z = carrot[2] - curr_z
+            v_des_z = float(np.clip(delta_z * self.kp, -3.0, 3.0))
+            v_des = np.array([v_des_xy[0], v_des_xy[1], v_des_z], dtype=float)
+            jt = min(int(np.searchsorted(S, S[i] + 0.6 * self.pursuit_lookahead)), len(P) - 1)
+            tan = P[min(jt + 3, len(P) - 1), :2] - P[max(jt - 3, 0), :2]
+            target_yaw = math.atan2(tan[1], tan[0]) if np.linalg.norm(tan) > 1e-3 else curr_yaw
+            if getattr(self, "hold_yaw", None) is not None:
+                target_yaw = self.hold_yaw
+            dist_to_target = remaining
+            if remaining < 1.5 and float(np.linalg.norm(P[-1, :2] - curr_pos[:2])) < 2.5:
+                self.is_pursuing = False
+                self.is_hovering = True
+                self.target_altitude = -float(P[-1][2])
+                has_arrived = True
         elif self.is_following_path and self.trajectory_path:
             idx = self.trajectory_index
             if idx < len(self.trajectory_path):

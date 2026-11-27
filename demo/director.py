@@ -257,10 +257,37 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
     return 0
 
 
+def listen(base: str, out_dir: str):
+    """Live session: log telemetry / replies while commands are spoken one at a time with
+    say.py (which appends its own cues); ends when <out>/STOP exists."""
+    os.makedirs(out_dir, exist_ok=True)
+    link = StackLink(base, out_dir)
+    start = time.time()
+    with open(os.path.join(out_dir, "cues.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": start, "kind": "run_start", "scenario": "live"}) + "\n")
+    stop = os.path.join(out_dir, "STOP")
+    print(f"[director] live session: speak commands with say.py; create {stop} to end")
+    while not os.path.exists(stop):
+        time.sleep(0.2)
+    problems = []
+    for line in open(os.path.join(out_dir, "cues.jsonl"), encoding="utf-8"):
+        c = json.loads(line)
+        if c.get("kind") == "step" and c["t"] >= start and not c["condition_met"] and c.get("until") is not None:
+            problems.append(f"step {c['index']} timed out")
+        if c.get("kind") == "step" and c["t"] >= start and c.get("heard_ok") is False:
+            problems.append(f"step {c['index']} misheard")
+    verdict = "GOOD" if not problems else "BAD: " + "; ".join(problems)
+    with open(os.path.join(out_dir, "cues.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": time.time(), "kind": "run_end", "verdict": verdict}) + "\n")
+    print(f"[director] take verdict: {verdict}")
+    link.close()
+    return 0
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
-    ap.add_argument("--base", default="http://127.0.0.1:5000")
+    ap.add_argument("--base", default="http://127.0.0.1:5010")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry", action="store_true", help="log only, send no commands")
     a = ap.parse_args()

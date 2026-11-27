@@ -175,7 +175,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--base", default="http://127.0.0.1:5000")
+    ap.add_argument("--base", default="http://127.0.0.1:5010")
     ap.add_argument("--window", default="CityEnviron,AirSimNH,Blocks")
     ap.add_argument("--preroll", type=float, default=3.0)
     ap.add_argument("--postroll", type=float, default=3.0)
@@ -242,7 +242,7 @@ def main():
         except Exception as e:
             print(f"[record] overlay layers not available ({e})")
         time.sleep(a.preroll)
-        rc = director.run(a.scenario, a.base, a.out)
+        rc = director.listen(a.base, a.out) if a.scenario == "live" else director.run(a.scenario, a.base, a.out)
         time.sleep(a.postroll)
     finally:
         try:

@@ -13,6 +13,10 @@ from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
 import cv2
 
+class _PerceptionHold(Exception):
+    """Perception paused (the map mission has pointed the camera straight down)."""
+
+
 # Add parent directory to path for clean package imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -171,6 +175,16 @@ class CityNavOrchestrator:
         self.semantic = SemanticNH(self.config.airsim.image_width, self.config.airsim.image_height,
                                    self.config.airsim.fov_degrees, self.CAMERA_PITCH_DEG)
         self.tasks = VisualTaskManager(self)
+        # class demo: "explore the neighbourhood and make a map" / "count the houses on each lane"
+        self.mission = None
+        if self.config.env.name == "neighborhood":
+            try:
+                from realtime_citynav.map_mission import MapMission
+                self.mission = MapMission(self)
+                print(f"[Orchestrator] Map mission ready ({len(self.mission.houses)} houses, "
+                      f"{len(self.mission.lanes)} lanes in the prepared map).")
+            except Exception as e:
+                print(f"[Orchestrator] Map mission disabled ({e}).")
         # LLM command understanding (language -> plan only; the camera still finds everything)
         self.llm_cmd = None
         if not self.config.mock_gemini and self.config.cognitive.api_key:
@@ -218,9 +232,13 @@ class CityNavOrchestrator:
 
     def _compose_overlay(self, rgb, pose, depth, shown):
         """Detection boxes, numbered roofs and the heading tape on top of a camera frame."""
+        mission = getattr(self, "mission", None)
+        mh = mission.house_overlay() if mission is not None else None
+        if mh is not None and mission.phase in ("CLIMB", "SNAPSHOT"):
+            shown = []                           # camera pointing down: no detections drawn
         annotated = self.semantic.annotate(rgb, shown or [], target_track=self.tasks.target_id)
         try:
-            houses = self.tasks.house_overlay()
+            houses = self.tasks.house_overlay() if mh is None else mh
             self.semantic.draw_house_numbers(annotated, houses, pose, depth)
             marks = [(h["bearing"], str(h["num"]), (0, 220, 120) if h["target"] else (0, 200, 255))
                      for h in sorted(houses, key=lambda h: h["dist"]) if h["num"] is not None][:12]
@@ -830,8 +848,12 @@ class CityNavOrchestrator:
 
             if self.semantic is not None:
                 try:
+                    if getattr(getattr(self, "mission", None), "hold_perception", False):
+                        raise _PerceptionHold()          # camera pointing down for the overhead picture
                     dets = self.semantic.extract(rgb, self._last_airsim_seg, depth, pose)
                     self.tasks.on_detections(dets)
+                except _PerceptionHold:
+                    dets = []
                 except Exception as e:   # never let one bad frame / task bug kill perception
                     import traceback
                     traceback.print_exc()
@@ -927,6 +949,13 @@ class CityNavOrchestrator:
                     msg = self.dialogue.command_queue.get_nowait()
                 except Exception:
                     msg = None
+                if msg is not None and getattr(self, "mission", None) is not None:
+                    try:
+                        if self.mission.handle(msg):
+                            continue
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
                 if msg is not None:
                     rule = parse_command(msg)
                     steps, reply, src = None, "", "rules"
@@ -1459,6 +1488,7 @@ class CityNavOrchestrator:
             "avoidance_direction": self.flight.last_avoidance_direction,
             "fps": round(self.perception.last_fps, 1),
             "task": self.tasks.telemetry() if self.tasks is not None else None,
+            "mission": self.mission.telemetry() if getattr(self, "mission", None) is not None else None,
             "display_fps": round(getattr(self, "_display_fps", 0.0), 1),
             "display_err": getattr(self, "_display_err", None),
             "control_hz": round(1.0 / max(getattr(self.flight, "cmd_period_ema", 0.05), 1e-3), 1),

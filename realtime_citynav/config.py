@@ -133,7 +133,7 @@ class VoiceConfig:
     vad_energy_threshold: float = 500.0
     mic_device_index: Optional[int] = None
     mic_sample_rate: int = 16000
-    model_name: str = "gemini-3.5-flash"
+    model_name: str = "gemini-3.5-flash-lite"
 
 
 @dataclass
