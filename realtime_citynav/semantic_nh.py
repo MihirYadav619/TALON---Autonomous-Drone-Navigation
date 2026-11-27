@@ -56,10 +56,60 @@ OBJECT_CLASSES = {
 }
 NAME_TO_ID = {name: cid for cid, name, _ in CLASS_DEFS}
 
+# CityEnviron: most buildings (the glass towers included) are parts of large merged level
+# meshes without a usable name, so every mesh starts as "building" (internal class "house")
+# and everything recognisable by name is moved to its own class; ground-level surfaces go
+# to "road". Building points near the ground are dropped later (roof map height filter).
+CITY_CLASS_DEFS: List[Tuple[int, str, List[str]]] = [
+    (2, "house", [".*"]),
+    (5, "road", ["[Ss]idewalk.*", ".*[Rr]oad.*", ".*[Cc]urb.*", ".*Decal.*", ".*[Gg]rass.*", ".*Weed.*",
+                 ".*Litter.*", "Parking.*", ".*Parking_.*", ".*Intersection.*", ".*[Cc]rosswalk.*", ".*Path.*",
+                 "Landscape.*", ".*DriveWay.*", ".*Pavement.*", ".*Mound.*", ".*Ground.*", ".*Sewer.*",
+                 ".*Grate.*", ".*Manhole.*", ".*Planter.*", ".*planter.*", ".*Garbage.*", "Wood_Pal.*",
+                 "CardboardBox.*", "Milk_Carton.*", ".*Patio.*", "BikeRack.*", "NewspaperBox.*", ".*Vent.*",
+                 "AirDuct.*", "Pillar.*", "SupportBeam.*", "Flag.*", "prp_.*", "Path_.*", ".*Concrete.*",
+                 ".*Pedestrian.*", ".*NPCPed.*", ".*Character.*", ".*[Ll]ight[Pp]ost.*", ".*streetLight.*", "SL_.*",
+                 ".*TrafficLight.*"]),          # people and street furniture: not targets here
+    (1, "car", [".*coupe.*", ".*suv.*", ".*sedan.*", ".*saloon.*", ".*hatchback.*", "Vehicle_.*",
+                ".*[Tt]axi.*", ".*[Pp]olice.*", ".*[Tt]ruck.*", ".*[Vv]an_.*",
+                ".*NPCVehicle.*"]),            # moving traffic is drawn by the vehicle manager
+    (3, "fountain", ["Fountain.*"]),
+    (4, "tree", [".*[Tt]ree.*", "Birch.*", "Oak.*", "flg_.*", "Flg_.*", "Bush.*", ".*Hedge.*", "SM_Plant.*",
+                 "Plant_.*"]),
+    (6, "bus stop", ["BusStop.*"]),
+    (7, "bench", ["Bench.*"]),
+    (9, "sign", [".*Sign.*", "StopSign.*", "SpeedSign.*"]),
+    (10, "fence", [".*Fence.*", ".*Wall.*", ".*Barrier.*"]),
+    (11, "bin", ["bin.*", "Dumpster.*"]),
+    (12, "rock", ["Rock.*"]),
+]
+CITY_OBJECT_CLASSES = {
+    "car": (60, 3), "house": (2500, 9), "fountain": (150, 5), "tree": (300, 3), "bus stop": (60, 3),
+    "bench": (25, 3), "bin": (20, 3),
+}
+# what an internal class is called on screen and in replies
+DISPLAY = {"house": "house"}
+ENV = "neighborhood"
+
+
+def use_environment(env: str) -> None:
+    """Switch the class tables to the given map (neighborhood or city)."""
+    global CLASS_DEFS, OBJECT_CLASSES, NAME_TO_ID, ENV
+    ENV = env
+    if env == "city":
+        CLASS_DEFS, OBJECT_CLASSES = CITY_CLASS_DEFS, CITY_OBJECT_CLASSES
+        DISPLAY["house"] = "building"
+    NAME_TO_ID = {name: cid for cid, name, _ in CLASS_DEFS}
+
+
+def display(cls: str) -> str:
+    return DISPLAY.get(cls, cls)
+
 
 def setup_segmentation(client) -> int:
     """Assign class ids by mesh type. Returns the number of patterns that matched."""
-    client.simSetSegmentationObjectID(".*", 0, True)
+    if ENV != "city":
+        client.simSetSegmentationObjectID(".*", 0, True)
     hits = 0
     for cid, _, patterns in CLASS_DEFS:
         for pat in patterns:
@@ -218,7 +268,7 @@ class SemanticNH:
                 dist = float(math.hypot(pos[0] - pose[0], pos[1] - pose[1]))
                 colour = colour_name(rgb_bgr[vs[::step], us[::step]],
                                      min_chroma=0.12 if name == "car" else 0.25)
-                label = f"{colour} {name}" if colour and name in ("car", "house") else name
+                label = f"{colour} {display(name)}" if colour and name in ("car", "house") else display(name)
                 out.append({
                     "name": name, "label": label, "color": colour, "conf": 1.0,
                     "bbox": [int(x), int(y), int(x + w), int(y + h)],

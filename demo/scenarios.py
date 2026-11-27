@@ -324,3 +324,40 @@ NH_FOUR2 = [
     _S("4. Rooftop landing", "Land on the roof of the nearest house", timeout=200, hold=5),
 ]
 SCENARIOS["nh_four2"] = NH_FOUR2
+
+
+# ---- class demos (Nov 27): rehearsed so each command names something on screen (or the drone
+# turns to show it first); never sped up more than 1.5x
+def _T(section="Takeoff"):
+    return {"do": "takeoff", "section": section, "caption": "Arm and climb",
+            "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 3, "speedup": 1.5}
+
+
+CITY_A = [
+    _T(),
+    _S("Look around", "Turn left", timeout=40, hold=3, speed=1.0),
+    _S("1. Fly to a landmark", "Fly to the fountain", hold=3, speed=1.5),
+    _S("2. Orbit a landmark", "Circle the fountain", timeout=200, hold=3, speed=1.5,
+       until=("revolutions_ge", 1.0)),
+    _S("3. Pick by height", "Go to the tallest building", timeout=300, hold=4, speed=1.5),
+    _S("4. Land on a skyscraper", "Land on top of the glass building", timeout=300, hold=5, speed=1.5),
+]
+SCENARIOS["city_a"] = CITY_A
+
+CITY_B = [
+    _T(),
+    {"do": "chat", "section": "1. Change of mind mid-flight", "text": "Fly to the white building",
+     "caption": "Operator: \"Fly to the white building\"", "until": None, "min": 16, "timeout": 16, "speedup": 1.0},
+    _S(None, "No wait, go to the fountain instead", hold=3, speed=1.5),
+    _S("2. Hinglish command", "red car ki taraf jao", hold=3, speed=1.5),
+    _S("3. Inspection orbit", "Circle the glass tower at 30 m radius", timeout=300, hold=4, speed=1.5,
+       until=("revolutions_ge", 1.0)),
+]
+SCENARIOS["city_b"] = CITY_B
+
+NH_COUNT = [
+    _T(),
+    _S("Survey and count", "Survey the area and tell me how many houses have a swimming pool",
+       timeout=150, hold=6, speed=1.5),
+]
+SCENARIOS["nh_count"] = NH_COUNT

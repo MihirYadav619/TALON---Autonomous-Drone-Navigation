@@ -62,6 +62,7 @@ REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
                 "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO")
 
 
+HOUSE_WORD = "house"
 LOG_EVENTS = ("TARGET_SEARCH", "TARGET_FOUND", "TASK_PROGRESS", "TASK_COMPLETE", "TASK_FAILED",
               "TARGET_NOT_FOUND", "QUERY_REPLY", "ORBIT_COMPLETED", "TAKEOFF_COMPLETED")
 
@@ -267,6 +268,8 @@ def draw_minimap(d, take, t, box):
 
 def draw_hud(d, tel, box, fill=PANEL):
     x0, y0, x1, y1 = box
+    if HOUSE_WORD != "house" and tel.get("active_target"):          # city takes say "building"
+        tel = dict(tel, active_target=str(tel["active_target"]).replace("house", HOUSE_WORD))
     rounded(d, box, fill)
     rows = [
         ("MODE", str(tel.get("mode", "-"))),
@@ -537,6 +540,9 @@ def main():
     a = ap.parse_args()
     if a.layout == "split":
         LAYOUT["render"] = render_frame_split
+    global HOUSE_WORD
+    if all(spec.rsplit(":", 1)[1].lower() == "city" for spec in a.take):
+        HOUSE_WORD = "building"
 
     takes = []
     for spec in a.take:

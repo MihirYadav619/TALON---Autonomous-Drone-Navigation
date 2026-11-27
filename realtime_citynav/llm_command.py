@@ -24,7 +24,8 @@ QUERIES = ["describe", "count", "exists", "where", "altitude", "heading", "dista
            "house_number", "status"]
 
 SYSTEM = f"""You translate a drone operator's command into a JSON flight plan for a camera-guided drone
-flying over a suburban neighbourhood. The operator may write English, Hindi, Hinglish, with typos.
+flying over a suburban neighbourhood or a city downtown. The operator may write English, Hindi, Hinglish,
+with typos.
 
 The drone can only recognise these objects with its camera: {", ".join(OBJECTS)}.
 Houses are numbered by the drone itself as its camera maps them; the numbers are shown on the roofs in the feed.
@@ -32,8 +33,10 @@ Directions on the drone's heading tape: 0=N, 90=E, 180=S, 270=W (clockwise).
 
 Return ONLY JSON: {{"steps": [step, ...], "reply": "<one short sentence to the operator, in the operator's language>"}}
 Each step is an object with "action" (one of: {", ".join(ACTIONS)}) and only the fields it needs:
-  object: one of the objects above (map synonyms: building/home/roof->house, vehicle/sedan->car, pool->swimming pool)
-  colour: red|blue|white|black|grey|green|yellow|orange|brown|purple
+  object: one of the objects above (map synonyms: building/tower/skyscraper/home/roof->house, vehicle/sedan/taxi/
+          gaadi->car, pool->swimming pool, fawwara->fountain)
+  colour: red|blue|white|black|grey|green|yellow|orange|brown|purple|glass   ("glass building/tower" -> object
+          house, colour glass; laal=red, neela=blue, safed=white, kaala=black)
   side: front|left|right|behind          (relative to where the drone is facing now)
   rank: nearest|farthest                 ordinal: 2 for "second", 3 for "third" (counted from nearest)
   attribute: biggest|smallest|tallest
@@ -54,6 +57,8 @@ Rules:
 - "stop", "hold", "ruk jao", "hover here", "freeze" -> stop. "cancel", "never mind", "abort the task" -> cancel.
 - "no, the other one", "not that one", "doosra wala" -> retarget. "take a photo/picture" -> photo.
 - "the car next to house 3" -> object car, near_object house, near_house_number 3.
+- "how many houses have a swimming pool" -> query count, object house, near_object swimming pool.
+- A correction that names a new target ("no wait, go to the fountain instead") is a new goto step, not retarget.
 - "turn left/right N degrees", "turn around" (180) -> turn with bearing_deg = +N for right, -N for left.
 - "face north", "face 240" -> face with bearing_deg. "go 30 m north/towards 240" -> heading_move with bearing_deg, distance_m.
 - "move forward/back/left/right N m", "aage jao 20 meter" -> relative_move. "go up/down N" -> altitude with relative true.

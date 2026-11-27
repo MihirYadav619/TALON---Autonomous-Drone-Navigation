@@ -25,8 +25,11 @@ import numpy as np
 OBJECT_SYNONYMS: Dict[str, List[str]] = {
     "car": ["car", "cars", "vehicle", "sedan", "suv", "truck", "van", "auto", "gaadi", "gadi", "gaari", "gaadiyan", "gaadiyon",
             "gadiyan"],
-    "house": ["house", "houses", "building", "buildings", "roof", "rooftop", "bungalow", "villa",
-              "ghar", "makaan", "makan"],
+    "house": ["glass building", "glass tower", "skyscraper", "skyscrapers", "high rise", "high-rise",
+              "office building", "tower", "towers", "house", "houses", "building", "buildings", "roof",
+              "rooftop", "bungalow", "villa", "ghar", "makaan", "makan", "imarat", "building ki"],
+    "fountain": ["fountain", "fountains", "water fountain", "fawwara", "fuwara"],
+    "bus stop": ["bus stop", "bus stops", "bus shelter"],
     "swimming pool": ["swimming pool", "pool", "swimming pole", "swiming pool", "swimming"],
     "tree": ["tree", "trees"],
     "bench": ["bench", "benches"],
@@ -38,7 +41,8 @@ OBJECT_SYNONYMS: Dict[str, List[str]] = {
 # Things an operator might ask for that this camera has no class for (honest refusal).
 UNSUPPORTED = ["pothole", "potholes", "crack", "person", "people", "man", "woman", "dog", "cat", "bicycle", "bike",
                "mailbox", "moon"]
-COLOURS = {"red": "red", "blue": "blue", "white": "white", "black": "black", "grey": "grey", "gray": "grey",
+COLOURS = {"glass": "glass", "laal": "red", "lal": "red", "neela": "blue", "safed": "white", "kaala": "black",
+           "red": "red", "blue": "blue", "white": "white", "black": "black", "grey": "grey", "gray": "grey",
            "silver": "grey", "green": "green", "yellow": "yellow", "orange": "orange", "brown": "brown",
            "purple": "purple", "cyan": "cyan"}
 # A named colour also accepts close perceptual neighbours (shadows, roof tiles).
@@ -46,7 +50,9 @@ COLOUR_FAMILY = {"red": {"red", "orange", "brown"}, "brown": {"brown", "orange",
                  "orange": {"orange", "red", "brown", "yellow"}, "grey": {"grey", "white", "black"},
                  "white": {"white", "grey"}, "black": {"black", "grey"}, "blue": {"blue", "purple", "cyan"},
                  "purple": {"purple", "blue"}, "cyan": {"cyan", "blue", "green"}, "green": {"green", "cyan"},
-                 "yellow": {"yellow", "orange"}}
+                 "yellow": {"yellow", "orange"},
+                 # glass facades read as dark, bluish or grey in the RGB pixels
+                 "glass": {"black", "blue", "grey", "cyan", "purple", "green"}}
 
 # Compass headings as shown on the cockpit heading tape (0 = N = sim +X, clockwise).
 COMPASS = [("north east", 45), ("northeast", 45), ("north west", 315), ("northwest", 315),
@@ -115,8 +121,9 @@ class TaskSpec:
         if self.action in ("return_home", "look_around", "speed", "cancel", "retarget", "query"):
             return self.action.replace("_", " ")
         ordw = {2: "second", 3: "third", 4: "fourth", 5: "fifth"}.get(self.ordinal or 0, "")
+        from realtime_citynav.semantic_nh import display
         parts = [ordw or (self.rank if self.rank != "nearest" or self.side else ""), self.attribute or "",
-                 self.colour or "", self.obj or ""]
+                 self.colour or "", display(self.obj) if self.obj else ""]
         s = " ".join(p for p in parts if p)
         if self.near_obj:
             s += f" near the {(self.near_colour + ' ') if self.near_colour else ''}{self.near_obj}"
@@ -215,6 +222,10 @@ def _special(t: str) -> Optional[TaskSpec]:
         q = TaskSpec(action="query", raw=t.strip())
         if re.search(r"\bhow many|kitne|kitni|count\b", t):
             q.query = "count"
+            if re.search(r"\b(house|houses|home|homes|ghar|building|buildings)\b", t) and re.search(r"pool", t) \
+                    and re.search(r"\b(have|has|with|wale|wala|mein|got)\b", t):
+                q.obj, q.near_obj = "house", "swimming pool"       # "how many houses have a pool"
+                return q
         elif re.search(r"\bwhere are you|where am i|kahan ho|your (position|location)\b", t):
             q.query = "where"
         elif re.search(r"\b(altitude|how high|height|kitni oonch)", t):
@@ -322,7 +333,8 @@ def parse_plan(text: str) -> List[TaskSpec]:
         if sp.action == "altitude" and sp.altitude is None and len(steps) > 1:
             continue                     # "descend and land ...": the landing does the descending
         if kept and kept[-1].action in ("survey", "look_around") and (
-                sp.action == "query" or (sp.action == "goto" and sp.obj == "house" and sp.number is None
+                (sp.action == "query" and sp.query not in ("count", "exists", "distance"))
+                or (sp.action == "goto" and sp.obj == "house" and sp.number is None
                                          and not sp.colour and not sp.side)):
             continue                     # the sweep already reports what it saw / read
         kept.append(sp)
@@ -451,7 +463,7 @@ def parse_command(text: str) -> Optional[TaskSpec]:
 
 
 # ------------------------------------------------------------------ tracking
-MERGE_RADIUS = {"car": 3.5, "house": 9.0, "swimming pool": 6.0, "tree": 3.0}
+MERGE_RADIUS = {"car": 3.5, "house": 9.0, "swimming pool": 6.0, "tree": 3.0, "fountain": 6.0, "bus stop": 4.0}
 
 
 @dataclass
@@ -535,6 +547,7 @@ class HouseMap:
         self.cnt = np.zeros((n, n), np.uint16)
         self.zsum = np.zeros((n, n), np.float32)            # sum / count of point heights per cell:
         self.zn = np.zeros((n, n), np.float32)              # a mean resists stray tree-depth points
+        self.zmin = np.full((n, n), np.inf, np.float32)     # highest point seen per cell (NED min z)
         self.labels = np.zeros((n, n), np.int32)            # cell -> house number (0 = none)
         self.houses: Dict[int, Track] = {}
         self.alias: Dict[int, int] = {}                      # merged numbers -> surviving number
@@ -566,6 +579,7 @@ class HouseMap:
             self.cnt.flat[flat] = np.minimum(self.cnt.flat[flat] + 1, 60000)
             np.add.at(self.zsum, (ij[:, 0], ij[:, 1]), z.astype(np.float32))
             np.add.at(self.zn, (ij[:, 0], ij[:, 1]), 1.0)
+            np.minimum.at(self.zmin, (ij[:, 0], ij[:, 1]), z.astype(np.float32))
 
     def blob_at(self, xy, radius: float = 0.0) -> Optional[int]:
         """Blob (house) id at a world point, looking up to `radius` metres around it."""
@@ -603,7 +617,13 @@ class HouseMap:
         with self._lock:
             n = self.zn[ii, jj]
             h = -np.where(n > 0, self.zsum[ii, jj] / np.maximum(n, 1), 0.0)
-        hi = h >= np.percentile(h, 60)                     # upper roof, away from eaves and walls
+            if _city():
+                h = -np.where(np.isfinite(self.zmin[ii, jj]), self.zmin[ii, jj], 0.0)
+        if _city():
+            # merged city blocks: touch down on the highest roof of the blob, cells within 3 m of it
+            hi = h >= h.max() - 3.0
+        else:
+            hi = h >= np.percentile(h, 60)                 # upper roof, away from eaves and walls
         xy = np.column_stack([(ii + 0.5 - self.HALF) * self.RES, (jj + 0.5 - self.HALF) * self.RES])
         if canopy is not None:                             # no branches over the touch-down point
             clear = np.array([canopy.height_near(p, 2.5) < hh - 0.5 for p, hh in zip(xy, h)])
@@ -673,6 +693,9 @@ class HouseMap:
         with self._lock:
             occ = (self.cnt >= self.MIN_HITS).astype(np.uint8)
             top = np.where(self.zn > 0, self.zsum / np.maximum(self.zn, 1), np.inf).astype(np.float32)
+            if _city():
+                # city towers: the facade's mean height is half the building; take the top seen
+                top = np.where(self.zn > 0, self.zmin, np.inf).astype(np.float32)
         if not occ.any():
             return
         occ = cv2.morphologyEx(occ, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
@@ -715,7 +738,7 @@ class HouseMap:
             claimed.add(num)
             tz = top[win][sel]
             tz = tz[np.isfinite(tz)]
-            roof_z = float(np.percentile(tz, 20)) if len(tz) else -6.0     # upper part of the roof
+            roof_z = float(np.percentile(tz, 10 if _city() else 20)) if len(tz) else -6.0     # upper part of the roof
             t = self.houses.get(num)
             if t is None:
                 t = Track(self.TID_BASE + num, "house", np.array([pos[0], pos[1], roof_z]), roof_z)
@@ -808,7 +831,13 @@ def _ranges(nums) -> str:
     return ", ".join(f"{a}" if a == b else f"{a}-{b}" for a, b in out)
 
 
-ORBIT_MAX_AUTO_RADIUS = 28.0   # m, when the operator gives no radius
+def _city() -> bool:
+    from realtime_citynav import semantic_nh
+    return semantic_nh.ENV == "city"
+
+
+ORBIT_MAX_AUTO_RADIUS = 28.0
+MAX_FLIGHT_ALT = 115.0     # m: highest the drone is sent (commands are clamped to 120 m)   # m, when the operator gives no radius
 CAMERA_HALF_FOV = 42.0     # deg: inside the 90 deg camera picture, a little in from its edges
 VIEW_RANGE = 90.0          # m: farther than this, labels in the feed are too small to count as "seen"
 
@@ -872,6 +901,11 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
             key = (t.footprint or 0.0)
         elif spec.attribute == "tallest":
             key = t.top_z                    # NED: more negative = taller
+        if spec.action == "land_on" and t.cls == "house" and _city():
+            if -t.top_z + CLEARANCE > MAX_FLIGHT_ALT:
+                continue                                    # roof out of reach
+            if -t.top_z > -ref_pose[2] + 10.0:
+                exact += 1                                  # prefer a roof seen from above
         if spec.action == "land_on" and canopy is not None and canopy.height_near(t.pos, 5.0) > -t.top_z - 1.0:
             exact += 2          # a tree overhangs this roof: only land there if nothing else fits
         elif spec.action == "land_on" and canopy is None and tree_clearance(tracks, t.pos, -t.top_z - 3.0) < 7.0:
@@ -882,9 +916,9 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
         # left" = the one on the left of the picture), remembered objects out of view after it;
         # not for "the nearest roof to land on" (often below the camera), anchors, headings or
         # ordinals/attributes, which rank over everything known
-        in_view = fwd > 0 and abs(bearing) <= CAMERA_HALF_FOV and dist <= VIEW_RANGE
-        ranked_all = (spec.action == "land_on" or anchors or spec.bearing is not None
-                      or (spec.ordinal or 0) > 1 or spec.attribute)
+        in_view = fwd > 0 and abs(bearing) <= CAMERA_HALF_FOV and dist <= (220.0 if t.cls == "house" else VIEW_RANGE)
+        ranked_all = ((spec.action == "land_on" and not spec.colour) or anchors or spec.bearing is not None
+                      or (spec.ordinal or 0) > 1)
         cands.append((exact, 0 if (in_view or ranked_all) else 1, key, t))
     if not cands:
         return None
@@ -897,7 +931,7 @@ def select_target(tracks: List[Track], spec: TaskSpec, ref_pose, canopy: Optiona
 
 
 # ------------------------------------------------------------------ task manager
-STANDOFF = {"house": 14.0, "car": 7.0, "swimming pool": 7.0, "tree": 7.0}
+STANDOFF = {"house": 14.0, "car": 7.0, "swimming pool": 7.0, "tree": 7.0, "fountain": 10.0, "bus stop": 7.0}
 CLEARANCE = 6.0          # metres above an object's top when hovering over / landing on it
 MIN_ALT = 9.0            # lowest hover height
 SAFE_ALT = 18.0          # transit / orbit height: above the Neighborhood tree canopy (12-15 m)
@@ -1039,6 +1073,9 @@ class VisualTaskManager:
             self._transit_alt = 0.0
             self._climb_bonus = 0.0
             self._seek_hops, self._seek_done = 0, set()
+            self._climb_say = False
+            self._reach_tries = 0
+            self._orbit_bumps, self._orbit_hist = 0, []
             self.o.active_target_name = spec.describe() or None
             if spec.action in ("stop", "cancel"):
                 self.queue = []
@@ -1248,6 +1285,23 @@ class VisualTaskManager:
                     self._update_motion(force=True)
                 return
             if self.state == "ORBITING":
+                # the camera looks at the centre while the drone moves sideways, so the obstacle
+                # field does not see a wall on the circle; if the drone stops moving, climb
+                fl = self.o.flight
+                x, y, z, _ = self._pose()
+                now = time.time()
+                hist = getattr(self, "_orbit_hist", [])
+                hist = [h for h in hist if now - h[0] < 4.0] + [(now, x, y)]
+                self._orbit_hist = hist
+                bumps = getattr(self, "_orbit_bumps", 0)
+                if (self.o.flight_mode == "ORBIT" and now - self._t_state > 8 and now - hist[0][0] > 3.5
+                        and math.hypot(x - hist[0][1], y - hist[0][2]) < 1.0 and bumps < 4
+                        and getattr(fl, "orbit_altitude", 0) + 12.0 <= MAX_FLIGHT_ALT):
+                    self._orbit_bumps = bumps + 1
+                    fl.orbit_altitude = fl.orbit_altitude + 12.0
+                    self._orbit_hist = []
+                    self._say("TASK_PROGRESS", f"Blocked by a building on the circle; climbing to "
+                                               f"{fl.orbit_altitude:.0f} m and continuing.")
                 if self.o.flight_mode != "ORBIT" and time.time() - self._t_state > 3:
                     self._set_state("DONE")
                     self._advance()
@@ -1394,7 +1448,31 @@ class VisualTaskManager:
         arrived = self.goal is not None and np.linalg.norm(np.array([x, y, z]) - self.goal) < 2.0 \
             and self.o.flight.last_cmd_velocity is not None and np.linalg.norm(self.o.flight.last_cmd_velocity) < 0.8
 
-        transit_alt = max(SAFE_ALT, top + CLEARANCE)
+        transit_alt = min(max(SAFE_ALT, top + CLEARANCE), MAX_FLIGHT_ALT)
+        if self.state == "APPROACH" and t.cls == "house" and _city() and top + CLEARANCE > MAX_FLIGHT_ALT \
+                and act in ("land_on", "hover_over", "fly_over", "orbit") and alt >= MAX_FLIGHT_ALT - 6.0:
+            tries = getattr(self, "_reach_tries", 0)
+            if act == "land_on" and tries < 3:
+                # out of reach: try the next building that matches, like "no, the other one"
+                self._reach_tries = tries + 1
+                self.spec.exclude = list(self.spec.exclude or []) + [t.tid]
+                self._say("TASK_PROGRESS", f"The roof of the {self._name(t)} is above my {MAX_FLIGHT_ALT:.0f} m "
+                                           f"ceiling; choosing another one.")
+                self._stand_xy, self.goal, self._climb_say = None, None, False
+                if not self._try_select(first=True):
+                    self._finish("No other matching roof I can reach; holding position.")
+                return
+            self._finish(f"The top of the {self._name(t)} is above my {MAX_FLIGHT_ALT:.0f} m ceiling; "
+                         f"holding position.")
+            return
+        if self.state == "APPROACH" and t.cls == "house" and _city() and top >= alt - 4.0 and alt < MAX_FLIGHT_ALT - 3.0:
+            # the camera looks 30 deg down: a building whose highest seen point is about level with
+            # the drone may be taller than that. Climb in place until its roof is in view.
+            if not getattr(self, "_climb_say", False):
+                self._climb_say = True
+                self._say("TASK_PROGRESS", f"Climbing to see the top of the {self._name(t)}.")
+            self._send_goal(np.array([x, y, -min(alt + 15.0, MAX_FLIGHT_ALT)]), force)
+            return
         if self.state == "APPROACH":
             # Blocked by something the maps missed (a tree line ahead keeps triggering the
             # obstacle field)? Climb over it rather than bounce: +1.5 m/s while blocked, max +20 m.
@@ -1411,6 +1489,8 @@ class VisualTaskManager:
             transit_alt = max(transit_alt, getattr(self, "_transit_alt", 0.0))
         if act == "goto":
             stand = STANDOFF.get(t.cls, 6.0)
+            if t.cls == "house" and _city():
+                stand = 30.0
             if self.state == "APPROACH":
                 if self._stand_xy is None or force:
                     self._stand_xy = self._clear_standoff(t, stand, x, y)
@@ -1419,9 +1499,18 @@ class VisualTaskManager:
                 if arrived:
                     self._set_state("FINAL")
                     low = self._safe_low_alt(self._stand_xy, over_alt, transit_alt)
+                    # stop where the (downward-tilted) camera still shows the target: from `low`
+                    # metres up, that is about (height above it) / tan(36 deg) away
+                    need = min(max(stand, (low - top) / math.tan(math.radians(36.0))), 40.0)
+                    away = np.array(self._stand_xy) - t.pos[:2]
+                    if need > stand + 1.0 and np.linalg.norm(away) > 1e-3:
+                        self._stand_xy = t.pos[:2] + away / np.linalg.norm(away) * need
                     self._send_goal(np.array([self._stand_xy[0], self._stand_xy[1], -low]), True)
             elif self.state == "FINAL" and (arrived or time.time() - self._t_state > 20):
-                self._finish(f"Reached the {self._name(t)}; holding {stand:.0f} m from it at {-self._pose()[2]:.0f} m.")
+                d_now = math.hypot(t.pos[0] - x, t.pos[1] - y)
+                self._finish(f"Reached the {self._name(t)}; holding {d_now:.0f} m from it at {-self._pose()[2]:.0f} m.")
+                # keep looking at it
+                self.o.flight.hold_yaw = math.atan2(t.pos[1] - y, t.pos[0] - x)
         elif act == "land_near":
             if self.state == "APPROACH":
                 if self._stand_xy is None or force:
@@ -1499,7 +1588,8 @@ class VisualTaskManager:
         if t.tid == self.target_id and getattr(self, "_target_colour", None):
             col = self._target_colour          # keep one name for the target all task long
         num = f" #{t.num}" if getattr(t, "num", None) else ""
-        return f"{col + ' ' if col and t.cls in ('car', 'house') else ''}{t.cls}{num}"
+        from realtime_citynav.semantic_nh import display
+        return f"{col + ' ' if col and t.cls in ('car', 'house') else ''}{display(t.cls)}{num}"
 
     def _clear_standoff(self, t: Track, stand: float, x: float, y: float) -> np.ndarray:
         """Standoff point around the target, preferring the side facing the drone, at least
@@ -1693,6 +1783,24 @@ class VisualTaskManager:
             if not nt:
                 return f"There is a house {where_is(t)}, but I haven't read its roof number yet (zoom camera is on it)."
             return " / ".join(f"house #{n.num}" for n in nt).capitalize() + f", {where_is(t)}."
+        if q == "count" and spec.obj == "house" and spec.near_obj:
+            # each pool (or other anchor) belongs to the house it is closest to (within 35 m: backyards)
+            houses = [t for t in self._tracks(3) if t.cls == "house"]
+            owners = {}
+            for a in [t for t in self._tracks(2) if t.cls == spec.near_obj]:
+                near = [(math.hypot(h.pos[0] - a.pos[0], h.pos[1] - a.pos[1]), h) for h in houses]
+                near = [n for n in near if n[0] < 35.0]
+                if near:
+                    h = min(near, key=lambda n: n[0])[1]
+                    owners[h.tid] = h
+            from realtime_citynav.semantic_nh import display
+            hn, an = display("house"), spec.near_obj
+            if not houses:
+                return f"I haven't mapped any {hn}s yet; say 'survey the area' first."
+            nums = sorted(h.num for h in owners.values() if h.num is not None)
+            listed = (" (" + ", ".join(f"#{n}" for n in nums) + ")") if nums else ""
+            return (f"{len(owners)} of the {len(houses)} {hn}s I have mapped have a {an}{listed}. "
+                    f"I have seen {len([t for t in self._tracks(2) if t.cls == an])} {an}s in total.")
         if q == "count":
             ts = matching()
             if not ts:

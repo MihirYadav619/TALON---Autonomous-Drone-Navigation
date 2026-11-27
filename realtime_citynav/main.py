@@ -132,7 +132,7 @@ class CityNavOrchestrator:
                     if getattr(self.perception, "engine", "") == "segmentation":
                         from realtime_citynav.perception import setup_airsim_segmentation
                         setup_airsim_segmentation(self._camera_client)
-                    if self.config.env.name == "neighborhood":
+                    if self.config.env.name in ("neighborhood", "city"):
                         self._setup_visual_tasks()
                     break
                 except Exception as e:
@@ -161,8 +161,9 @@ class CityNavOrchestrator:
     def _setup_visual_tasks(self) -> None:
         """Neighborhood: objects are found by the camera (semantic segmentation + RGB colour +
         depth); operator commands like 'hover over the swimming pool' run as visual tasks."""
-        from realtime_citynav.semantic_nh import SemanticNH, setup_segmentation
+        from realtime_citynav.semantic_nh import SemanticNH, setup_segmentation, use_environment
         from realtime_citynav.visual_tasks import VisualTaskManager
+        use_environment(self.config.env.name)
         n = setup_segmentation(self._camera_client)
         cam = self.config.airsim.camera_name
         self._camera_client.simSetCameraPose(
@@ -838,6 +839,15 @@ class CityNavOrchestrator:
                     self.tasks.fail(f"Internal error while running the task ({type(e).__name__}); holding position.")
                 tgt_is_tree = bool(self.tasks.spec and self.tasks.spec.obj == "tree")
                 shown = [d for d in dets if d["name"] != "tree" or tgt_is_tree]
+                if self.config.env.name == "city":
+                    # busy streets: label the target and the 8 nearest things, not every car
+                    tid = self.tasks.target_id
+                    # moving traffic: ~3 Hz detections would trail the cars; only the car the
+                    # operator asked for is labelled
+                    shown = [d for d in shown if d["name"] != "car" or (tid is not None and d.get("track_id") == tid)]
+                    near = sorted((d for d in shown if d.get("track_id") != tid or tid is None),
+                                  key=lambda d: d.get("distance", 1e9))[:8]
+                    shown = [d for d in shown if tid is not None and d.get("track_id") == tid] + near
                 annotated = None
                 if not getattr(self, "_display_active", False):
                     annotated = self._compose_overlay(rgb, pose, depth, shown)
