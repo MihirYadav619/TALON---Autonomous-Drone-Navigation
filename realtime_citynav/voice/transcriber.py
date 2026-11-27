@@ -96,7 +96,9 @@ class VoiceTranscriber:
 
         try:
             part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
-            response = self.client.models.generate_content(
+            import concurrent.futures as cf
+            ex = cf.ThreadPoolExecutor(1)
+            fut = ex.submit(self.client.models.generate_content,
                 model=self.model_name,
                 contents=[part, prompt],
                 config=types.GenerateContentConfig(
@@ -104,6 +106,8 @@ class VoiceTranscriber:
                     temperature=0.0
                 )
             )
+            ex.shutdown(wait=False)
+            response = fut.result(timeout=15.0)      # a stalled request is retried by the caller
             raw = response.text.strip()
             # Clean markdown JSON wrapping if present
             if raw.startswith("```json"):

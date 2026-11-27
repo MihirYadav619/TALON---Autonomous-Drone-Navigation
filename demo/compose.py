@@ -59,12 +59,15 @@ REPLY_EVENTS = ("INTERRUPTION_HANDLED", "ORBIT_COMPLETED", "WAYPOINT_REACHED",
                 # camera-grounded tasks (Neighborhood)
                 "TASK_PLAN", "TASK_STARTED", "TARGET_SEARCH", "TARGET_FOUND", "TASK_PROGRESS",
                 "TASK_COMPLETE", "TASK_FAILED", "TARGET_NOT_FOUND", "QUERY_REPLY", "TASK_ALTITUDE",
-                "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO")
+                "TASK_HEADING", "TASK_UNKNOWN", "TASK_STOPPED", "TASK_PHOTO",
+                # map mission
+                "OVERHEAD_SNAPSHOT", "ROUTE_PLANNED", "MAP_READY", "LANE_START", "LANE_DONE", "COUNT_DONE")
 
 
 HOUSE_WORD = "house"
 LOG_EVENTS = ("TARGET_SEARCH", "TARGET_FOUND", "TASK_PROGRESS", "TASK_COMPLETE", "TASK_FAILED",
-              "TARGET_NOT_FOUND", "QUERY_REPLY", "ORBIT_COMPLETED", "TAKEOFF_COMPLETED")
+              "TARGET_NOT_FOUND", "QUERY_REPLY", "ORBIT_COMPLETED", "TAKEOFF_COMPLETED",
+              "OVERHEAD_SNAPSHOT", "ROUTE_PLANNED", "MAP_READY", "LANE_DONE", "COUNT_DONE")
 
 
 def jl(path):
@@ -184,7 +187,16 @@ class Take:
                 # long waits (Gemini under load) are sped up and badged like transit
                 wait = c["t"] - t_sent
                 segs.append((t_sent, c["t"], 1.0 if wait < 5 else 3.0, dict(c, _waiting=True)))
-            segs.append((c["t"], c["t_end"], float(c.get("speedup", 1.0)), c))
+            if c["do"] == "voice" and c.get("t_upload"):
+                # speaking and transcription at real speed (a stalled request is shortened)
+                t_heard = c["t_upload"] + (c.get("ack_latency") or c.get("transcribe_s") or 2.0)
+                t_heard = min(t_heard, c["t_end"])
+                wait = t_heard - c["t_upload"]
+                segs.append((c["t"], c["t_upload"], 1.0, c))
+                segs.append((c["t_upload"], t_heard, 1.0 if wait < 6 else wait / 4.0, dict(c, _waiting=True, section=None)))
+                segs.append((t_heard, c["t_end"], float(c.get("speedup", 1.0)), dict(c, _heard=True, section=None)))
+            else:
+                segs.append((c["t"], c["t_end"], float(c.get("speedup", 1.0)), c))
             prev = c["t_end"]
         segs.append((prev, prev + 2.0, 1.0, None))
         return segs

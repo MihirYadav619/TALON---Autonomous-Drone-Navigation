@@ -133,7 +133,7 @@ class VoiceConfig:
     vad_energy_threshold: float = 500.0
     mic_device_index: Optional[int] = None
     mic_sample_rate: int = 16000
-    model_name: str = "gemini-3.5-flash"
+    model_name: str = "gemini-3.5-flash-lite"
 
 
 @dataclass
@@ -207,6 +207,23 @@ def apply_environment_preset(cfg: SystemConfig, env_name: str, perception_engine
             "tree": [30.0, -20.0, 0.0],
             "bench": [20.0, -5.0, 0.0],
         }
+
+    elif normalized in ("inspection", "windfarm", "wind"):
+        cfg.env.name = "inspection"
+        cfg.env.description = "AirSim inspection site: wind turbines, power line, solar farm"
+        cfg.airsim.image_width = 640
+        cfg.airsim.image_height = 360
+        cfg.flight.takeoff_altitude = 10.0
+        cfg.env.takeoff_altitude = 10.0
+        cfg.flight.cruise_speed = 5.0
+        cfg.env.cruise_speed = 5.0
+        cfg.flight.obstacle_distance_threshold = 3.0
+        cfg.env.obstacle_distance_threshold = 3.0
+        cfg.env.perception_engine = "segmentation"
+        cfg.perception.model_name = "yolov8n.pt"
+        cfg.perception.default_classes = ["wind turbine", "power tower", "solar panel", "person", "car"]
+        cfg.env.default_classes = cfg.perception.default_classes
+        cfg.env.default_landmarks = {}
 
     elif normalized in ("blocks", "block", "geometric"):
         cfg.env.name = "blocks"

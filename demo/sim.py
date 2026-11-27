@@ -14,17 +14,46 @@ import subprocess
 import sys
 import time
 
+import json
+
 import requests
+
+# This worktree runs its own simulator + stack beside the main demo checkout:
+# AirSim RPC on RPC_PORT (via its own settings file) and the dashboard on DASH_PORT.
+RPC_PORT = int(os.environ.get("TALON_RPC_PORT", "41491"))
+DASH_PORT = int(os.environ.get("TALON_DASH_PORT", "5060"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 AR511 = os.path.dirname(REPO)
-LOGS = os.path.join(AR511, "demo_output", "logs")
+LOGS = os.path.join(AR511, "demo_output", "logs_wind")
+PIDS = os.path.join(LOGS, "pids.json")
+SETTINGS = os.path.join(LOGS, "airsim_settings.json")
+
+
+def write_settings(capture: bool = False):
+    """The user's AirSim settings with this worktree's RPC port. capture=True: full-HD scene and
+    segmentation images for the overhead map pictures (no stack runs then)."""
+    src = os.path.join(os.path.expanduser("~"), "Documents", "AirSim", "settings.json")
+    cfg = json.load(open(src, encoding="utf-8"))
+    cfg["ApiServerPort"] = RPC_PORT
+    if capture:
+        cfg["CameraDefaults"]["CaptureSettings"] = [
+            {"ImageType": t, "Width": 1920, "Height": 1080, "FOV_Degrees": 90} for t in (0, 5)]
+        cfg.pop("SubWindows", None)
+    json.dump(cfg, open(SETTINGS, "w", encoding="utf-8"), indent=2)
 
 ENVS = {
     "city": {
         "exe": os.path.join(AR511, "CityEnviron.zip", "CityEnviron", "WindowsNoEditor", "CityEnviron.exe"),
         "proc": "CityEnviron.exe",
+        "engine": "segmentation",
+    },
+    "inspection": {
+        # BashMocha/Prompting-LLMs-for-Aerial-Navigation release scene (UE5 Blocks build):
+        # two wind turbines, a solar farm, three power-line towers, a car and a crowd
+        "exe": os.path.join(AR511, "AirSimInspection_dl", "Blocks", "Binaries", "Win64", "Blocks.exe"),
+        "proc": "Blocks.exe",
         "engine": "segmentation",
     },
     "neighborhood": {
@@ -55,27 +84,37 @@ def kill_port(port: int):
 
 
 def down():
-    kill_port(5000)
-    for e in ENVS.values():
-        kill_image(e["proc"])
-        kill_image(e["proc"].replace(".exe", "-Win64-Shipping.exe"))
+    """Stop only what this worktree started (other checkouts may be running their own sim)."""
+    kill_port(DASH_PORT)
+    kill_port(RPC_PORT)
+    try:
+        for pid in json.load(open(PIDS)):
+            subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"], capture_output=True)
+    except (OSError, ValueError):
+        pass
     time.sleep(2)
 
 
-def up(env: str, settle: float, parser: str = "gemini", paint: bool = False, res: str = "1280x720"):
+def up(env: str, settle: float, parser: str = "gemini", paint: bool = False, res: str = "1280x720",
+       capture: bool = False):
     cfg = ENVS[env]
     down()
     os.makedirs(LOGS, exist_ok=True)
     print(f"[sim] launching {cfg['exe']}")
     rx, ry = res.lower().split("x")
-    subprocess.Popen([cfg["exe"], "-windowed", f"-ResX={rx}", f"-ResY={ry}"],
-                     creationflags=subprocess.DETACHED_PROCESS)
+    write_settings(capture)
+    p = subprocess.Popen([cfg["exe"], "-windowed", f"-ResX={rx}", f"-ResY={ry}", f"-settings={SETTINGS}"],
+                         creationflags=subprocess.DETACHED_PROCESS)
+    json.dump([p.pid], open(PIDS, "w"))
     t0 = time.time()
-    while not port_open(41451):
+    while not port_open(RPC_PORT):
         if time.time() - t0 > 120:
             sys.exit("[sim] AirSim RPC port never opened")
         time.sleep(1)
     time.sleep(settle)  # let the level finish streaming in
+    if capture:
+        print(f"[sim] {env} up for overhead capture on port {RPC_PORT} (no stack)")
+        return
     if env == "neighborhood" and paint:
         # scene set-up: house numbers painted on the roofs (the drone reads them with its camera)
         r = subprocess.run([sys.executable, os.path.join(HERE, "paint_house_numbers.py")],
@@ -84,14 +123,17 @@ def up(env: str, settle: float, parser: str = "gemini", paint: bool = False, res
     log = open(os.path.join(LOGS, f"stack_{env}.log"), "w", encoding="utf-8")
     env_vars = dict(os.environ, PYTHONUNBUFFERED="1",
                     TALON_HOUSE_NUMBERS="roof" if (env == "neighborhood" and paint) else "camera")
-    subprocess.Popen([sys.executable, "-m", "realtime_citynav.main", "--airsim-ip", "127.0.0.1",
+    env_vars["AIRSIM_PORT"] = str(RPC_PORT)
+    st = subprocess.Popen([sys.executable, "-m", "realtime_citynav.main", "--airsim-ip", "127.0.0.1",
+                      "--airsim-port", str(RPC_PORT), "--port", str(DASH_PORT),
                       "--env", env, "--engine", cfg["engine"]] + (["--no-llm"] if parser == "rules" else []),
                      cwd=REPO, stdout=log, stderr=subprocess.STDOUT, env=env_vars,
                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
+    json.dump([p.pid, st.pid], open(PIDS, "w"))
     t0 = time.time()
     while True:
         try:
-            if requests.get("http://127.0.0.1:5000/api/telemetry", timeout=2).ok:
+            if requests.get(f"http://127.0.0.1:{DASH_PORT}/api/telemetry", timeout=2).ok:
                 break
         except requests.RequestException:
             pass
@@ -113,5 +155,6 @@ if __name__ == "__main__":
     ap.add_argument("--parser", default="gemini", choices=["gemini", "rules"])
     ap.add_argument("--res", default="1280x720",
                     help="simulator window size; 1920x1080 for recordings (camera sub-window is larger)")
+    ap.add_argument("--capture", action="store_true", help="simulator only, full-HD images (overhead_map.py)")
     a = ap.parse_args()
-    down() if a.cmd == "down" else up(a.env, a.settle, a.parser, a.paint, a.res)
+    down() if a.cmd == "down" else up(a.env, a.settle, a.parser, a.paint, a.res, a.capture)
