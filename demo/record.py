@@ -59,11 +59,16 @@ except Exception:
 
 
 # ------------------------------------------------------------------ windows
-def find_window(substrings):
+def find_window(substrings, pid=None):
     hits = []
 
     def cb(h, _):
         n = user32.GetWindowTextLengthW(h)
+        if pid is not None:
+            p = W.DWORD()
+            user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value != pid:
+                return True
         if n and user32.IsWindowVisible(h):
             buf = ctypes.create_unicode_buffer(n + 1)
             user32.GetWindowTextW(h, buf, n + 1)
@@ -177,12 +182,20 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--base", default="http://127.0.0.1:5010")
     ap.add_argument("--window", default="CityEnviron,AirSimNH,Blocks")
+    ap.add_argument("--rpc-port", type=int, default=41461)
     ap.add_argument("--preroll", type=float, default=3.0)
     ap.add_argument("--postroll", type=float, default=3.0)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
-    hwnd, title = find_window(a.window.split(","))
+    pid = None
+    if a.rpc_port:
+        # several simulators may be open: take the window of the one serving our RPC port
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              f"(Get-NetTCPConnection -LocalPort {a.rpc_port} -State Listen).OwningProcess"],
+                             capture_output=True, text=True).stdout.split()
+        pid = int(out[0]) if out else None
+    hwnd, title = find_window(a.window.split(","), pid)
     if not hwnd:
         sys.exit(f"simulator window not found ({a.window})")
     set_topmost(hwnd, True)  # restores a minimized window

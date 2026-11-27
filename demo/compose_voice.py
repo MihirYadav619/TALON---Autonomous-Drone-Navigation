@@ -51,7 +51,9 @@ class VoiceTake(Take):
                     self.env[c["index"]] = np.sqrt((a[:n * hop].reshape(n, hop) ** 2).mean(1))
         ev = lambda k: [n for n in self.allnar if n.get("event_type") == k]
         self.map_ev = (ev("MAP_READY") or [None])[0]
-        self.snap_ev = (ev("OVERHEAD_SNAPSHOT") or [None])[0]
+        self.snaps = ev("OVERHEAD_SNAPSHOT")
+        self.snap_ev = (self.snaps or [None])[0]
+        self.stitch_ev = (ev("OVERHEAD_STITCHED") or [None])[0]
         self.route_ev = (ev("ROUTE_PLANNED") or [None])[0]
         self.count_ev = (ev("COUNT_DONE") or [None])[0]
         mp = (self.map_ev or {}).get("telemetry", {}).get("map_json") or os.path.join(
@@ -193,8 +195,14 @@ def render(base, take, t, cue, speed, section_alpha):
     x0, y0, x1, y1 = take.subwin
     cam = cv2.resize(base[y0:y1, x0:x1], (cw, ch), interpolation=cv2.INTER_CUBIC).astype(np.float32)
     ov = take.overlay_at(t)
+    i_ov = bisect.bisect_right(take.ov_t, t) - 1
+    age = t - take.ov_t[i_ov] if i_ov >= 0 else 99.0
     if ov is not None:
         col, alpha, oyaw = ov
+        if age > 0.35:                                   # stale layer: fade it, keep the heading tape
+            band0 = int(alpha.shape[0] * 52 / 360)
+            alpha = alpha.copy()
+            alpha[band0:] *= max(0.0, 1.0 - (age - 0.35) / 0.35)
         col = cv2.resize(col, (cw, ch), interpolation=cv2.INTER_LINEAR)
         alpha = cv2.resize(alpha, (cw, ch), interpolation=cv2.INTER_LINEAR)[:, :, None]
         dyaw = (take.yaw_at(t) - oyaw + math.pi) % (2 * math.pi) - math.pi
@@ -284,8 +292,21 @@ def insert_frame(bg, picture, title, subtitle, k):
     return np.array(img)[:, :, ::-1].copy()
 
 
+def snapshot_picture(ev):
+    """The part of the overhead mosaic that one picture covers (its camera footprint)."""
+    ovr = ev["telemetry"]["overhead"]
+    im = cv2.imread(ev["telemetry"]["image"])
+    x0, x1, y0, y1 = ev["telemetry"]["footprint"]
+    r0, r1 = int((ovr["x_top"] - x1) / ovr["m_per_px"]), int((ovr["x_top"] - x0) / ovr["m_per_px"])
+    c0, c1 = int((y0 - ovr["y_left"]) / ovr["m_per_px"]), int((y1 - ovr["y_left"]) / ovr["m_per_px"])
+    canvas = np.zeros((int((x1 - x0) / ovr["m_per_px"]), int((y1 - y0) / ovr["m_per_px"]), 3), np.uint8)
+    rr0, rr1, cc0, cc1 = max(r0, 0), min(r1, im.shape[0]), max(c0, 0), min(c1, im.shape[1])
+    canvas[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = im[rr0:rr1, cc0:cc1]
+    return canvas
+
+
 def overhead_picture(take, with_route):
-    ev = take.snap_ev
+    ev = take.stitch_ev or take.snap_ev
     ovr = ev["telemetry"]["overhead"]
     im = cv2.imread(ev["telemetry"]["image"])
     if with_route and take.route_ev:
@@ -302,7 +323,7 @@ def count_card(take):
     img = Image.new("RGB", (W, H), (14, 18, 26))
     d = ImageDraw.Draw(img)
     d.text((140, 90), "Houses on every lane", font=F_TITLE, fill=WHITE)
-    d.text((144, 196), "counted by TALON while flying each lane of the map at 30 m", font=F_SUB, fill=DIM)
+    d.text((144, 196), "counted by TALON while flying each lane of the map at 42 m", font=F_SUB, fill=DIM)
     counts = m["counts"]
     mx = max(counts.values())
     y = 290
@@ -351,6 +372,9 @@ def main():
     ]), 8.0)
 
     inserts = []           # (source time, kind)
+    for ev in take.snaps:
+        if ev["telemetry"].get("footprint"):
+            inserts.append((ev["t"], ("snap", ev)))
     if take.snap_ev:
         inserts.append((take.route_ev["t"] if take.route_ev else take.snap_ev["t"] + 1, "overhead"))
     if take.map_ev:
@@ -366,15 +390,23 @@ def main():
             t = s0 + j * speed / FPS
             while inserts and inserts[0][0] <= t and last is not None:
                 kind = inserts.pop(0)[1]
-                if kind == "overhead":
+                if isinstance(kind, tuple):
+                    ev = kind[1]
+                    pic = snapshot_picture(ev)
+                    k_ = ev["telemetry"]["k"]
+                    for k in range(int(2.5 * FPS)):
+                        put(insert_frame(last, pic, f"Overhead picture {k_} of 2",
+                                         f"from 180 m, camera pointing straight down "
+                                         f"({'south' if k_ == 1 else 'north'} half of the neighbourhood)", k / 8))
+                elif kind == "overhead":
                     p0, p1 = overhead_picture(take, False), overhead_picture(take, True)
-                    for k in range(int(3.0 * FPS)):
-                        put(insert_frame(last, p0, "Overhead picture from 120 m",
-                                         "taken by the drone's camera, pointing straight down", k / 10))
+                    for k in range(int(2.5 * FPS)):
+                        put(insert_frame(last, p0, "Two pictures stitched into one overhead view",
+                                         "south half + north half", k / 8))
                     for k in range(int(4.5 * FPS)):
                         put(insert_frame(last, p1, "Exploration route",
-                                         "planned from the overhead picture: a 1 km loop of the outer streets "
-                                         "at 60 m", 1.0))
+                                         "planned from the overhead view: a loop of the outer streets at 60 m",
+                                         1.0))
                 elif kind == "map":
                     mp = cv2.imread(take.map_ev["telemetry"]["map_png"])
                     for k in range(int(1.0 * FPS)):

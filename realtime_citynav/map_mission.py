@@ -24,9 +24,10 @@ import numpy as np
 MAP_PATH = os.environ.get("TALON_NH_MAP") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "demo_output", "map", "nh_map.json")
 
-SNAP_ALT = 120.0          # overhead picture
+SNAP_ALT = 180.0          # overhead pictures (two, 85 m south and north of the start)
+SNAP_X = 85.0
 EXPLORE_ALT = 60.0        # exploration loop
-LANE_ALT = 30.0           # lane survey
+LANE_ALT = 42.0           # lane survey (above the tallest trees)
 EXPLORE_SPEED = 9.0
 LANE_SPEED = 8.0
 LANE_COLOURS = [(255, 179, 71), (102, 204, 255), (153, 230, 140), (255, 128, 160), (200, 160, 255),
@@ -124,7 +125,11 @@ class MapMission:
     def _camera_pitch(self, deg: float):
         import airsim
         cam = self.o.config.airsim.camera_name
-        self.o._camera_client.simSetCameraPose(
+        if getattr(self, "_cam_client", None) is None:
+            # own connection: the perception thread is using the shared camera client
+            self._cam_client = airsim.MultirotorClient(ip=self.o.config.airsim.ip, port=self.o.config.airsim.port)
+            self._cam_client.confirmConnection()
+        self._cam_client.simSetCameraPose(
             cam, airsim.Pose(airsim.Vector3r(0, 0, 0), airsim.to_quaternion(math.radians(deg), 0, 0)))
 
     def _restore_camera(self):
@@ -179,8 +184,8 @@ class MapMission:
         try:
             self._max_speed0 = fl.max_speed
             self.discovered, self.map_ready = set(), False
-            self._say("TASK_PLAN", "Exploring the neighbourhood. First I'll climb to 120 m and take an "
-                                   "overhead picture to plan the route.")
+            self._say("TASK_PLAN", "Exploring the neighbourhood. First I'll climb to 180 m and take two "
+                                   "overhead pictures to plan the route.")
             self._ensure_airborne()
             self._set_mode("EXPLORE")
             self.phase = "CLIMB"
@@ -196,25 +201,40 @@ class MapMission:
             self.hold_perception = True
             self._camera_pitch(-90.0)
             self._say("TASK_PROGRESS", "Camera pointing straight down.")
-            if not self._wait(lambda: False, 3.5) and self._stop.is_set():
-                return
             ov = self.m["overhead"]
-            self._say("OVERHEAD_SNAPSHOT", "Overhead picture taken from 120 m.",
-                      {"image": os.path.join(self.dir, ov["png"]), "overhead": ov})
+            # each picture covers 360 x 202 m from 180 m (90 deg FOV, 16:9): two of them,
+            # over the south and the north half, cover the whole neighbourhood
+            half_w, half_h = SNAP_ALT, SNAP_ALT * 9 / 16
+            for k, px_ in enumerate((-SNAP_X, SNAP_X), 1):
+                fl.set_pursuit_path([[self._pose()[0], self._pose()[1], -SNAP_ALT], [px_, y, -SNAP_ALT]], 7.0,
+                                    lookahead=10.0)
+                fl.hold_yaw = yaw
+                if not self._wait(lambda: not getattr(fl, "is_pursuing", False), 90):
+                    return
+                fl.hold_yaw = yaw
+                if not self._wait(lambda: False, 2.0) and self._stop.is_set():
+                    return
+                self._say("OVERHEAD_SNAPSHOT", f"Overhead picture {k} of 2 taken from {SNAP_ALT:.0f} m "
+                                               f"({'south' if px_ < 0 else 'north'} half).",
+                          {"image": os.path.join(self.dir, ov["png"]), "overhead": ov, "k": k,
+                           "footprint": [px_ - half_h, px_ + half_h, y - half_w, y + half_w]})
             time.sleep(1.0)
+            self._say("OVERHEAD_STITCHED", "Stitched the two pictures into one overhead view.",
+                      {"image": os.path.join(self.dir, ov["png"]), "overhead": ov})
             self._restore_camera()
+            x, y = self._pose()[:2]
             # route: the outer ring keeps every street in view from 60 m
             xn, ys, xs, ye = self.lanes[0]["a"][0], self.lanes[0]["a"][1], self.lanes[2]["a"][0], self.lanes[0]["b"][1]
             yc = self.lanes[5]["a"][1]
-            self.route = [[x, y, -SNAP_ALT], [xn * 0.55, yc, -EXPLORE_ALT], [xn, yc, -EXPLORE_ALT],
+            self.route = [[x, y, -SNAP_ALT], [xn, yc, -EXPLORE_ALT],
                           [xn, ye, -EXPLORE_ALT], [xs, ye, -EXPLORE_ALT], [xs, ys, -EXPLORE_ALT],
                           [xn, ys, -EXPLORE_ALT]]
             length = sum(math.dist(a[:2], b[:2]) for a, b in zip(self.route[:-1], self.route[1:]))
-            self._say("ROUTE_PLANNED", f"Route planned from the overhead picture: a {length / 1000:.1f} km loop "
+            self._say("ROUTE_PLANNED", f"Route planned from the overhead pictures: a {length / 1000:.1f} km loop "
                                        f"around the outer streets at {EXPLORE_ALT:.0f} m, so every street stays in "
                                        f"the camera's view.", {"route": self.route})
             self.phase = "EXPLORING"
-            corners = {2: "north-east", 3: "south-east", 4: "south-west"}
+            corners = {1: "north-east", 2: "south-east", 3: "south-west"}
             said = set()
 
             def tick():
@@ -244,6 +264,7 @@ class MapMission:
         except Exception as e:
             import traceback
             traceback.print_exc()
+            self.phase = "IDLE"
             self._say("TASK_FAILED", f"Exploration stopped ({type(e).__name__}); holding position.")
             fl.hover()
         finally:
