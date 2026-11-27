@@ -287,7 +287,7 @@ def listen(base: str, out_dir: str):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
-    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5020"))
+    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5000"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry", action="store_true", help="log only, send no commands")
     a = ap.parse_args()

@@ -20,13 +20,13 @@ import requests
 
 # This worktree runs its own simulator + stack beside the main demo checkout:
 # AirSim RPC on RPC_PORT (via its own settings file) and the dashboard on DASH_PORT.
-RPC_PORT = int(os.environ.get("TALON_RPC_PORT", "41471"))
-DASH_PORT = int(os.environ.get("TALON_DASH_PORT", "5020"))
+RPC_PORT = int(os.environ.get("TALON_RPC_PORT", "41451"))
+DASH_PORT = int(os.environ.get("TALON_DASH_PORT", "5000"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 AR511 = os.path.dirname(REPO)
-LOGS = os.path.join(AR511, "demo_output", os.environ.get("TALON_LOG_DIR", "logs_nh4"))
+LOGS = os.path.join(AR511, "demo_output", os.environ.get("TALON_LOG_DIR", "logs"))
 PIDS = os.path.join(LOGS, "pids.json")
 SETTINGS = os.path.join(LOGS, "airsim_settings.json")
 

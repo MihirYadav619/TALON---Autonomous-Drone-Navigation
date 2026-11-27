@@ -1,0 +1,347 @@
+\documentclass[conference]{IEEEtran}
+
+% ================== PACKAGES ==================
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{subcaption}
+\usepackage{tikz}
+
+\setlength{\textfloatsep}{8pt plus 1.0pt minus 2.0pt}
+\setlength{\floatsep}{8pt plus 1.0pt minus 2.0pt}
+\setlength{\intextsep}{8pt plus 1.0pt minus 2.0pt}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=blue
+}
+
+% ================== TITLE & AUTHORS ==================
+\title{Interactive Language-Guided Autonomous Drone Navigation in Simulation}
+
+\author{
+    \IEEEauthorblockN{Mihir Yadav (B24341) \quad\quad Dharmesh Sahu (B24033)}
+    \IEEEauthorblockA{Course: AR511 Autonomous Mobile Robot \quad\quad Group: 29\\
+    Course Instructors: Dr. Radhe Shyam Sharma, Dr. Praful Hambarde\\
+    Indian Institute of Technology Mandi, Himachal Pradesh, India}
+}
+
+\begin{document}
+
+\maketitle
+
+% ================== ABSTRACT ==================
+\begin{abstract}
+Directing a drone with plain language needs two things that pull in opposite directions: a language model that understands open-ended instructions, which takes seconds, and a flight controller that must react many times per second. Existing aerial Vision-and-Language Navigation (VLN) agents run both in one blocking loop over discrete waypoints, so the vehicle stutters, cannot be interrupted, and usually depends on a map of the targets. We present TALON, a drone in Microsoft AirSim that separates the two: a language loop turns each command into a JSON plan with Gemini (a rule-based parser is the fallback, and ``stop'' never waits for the model), while a perception-and-flight loop running at about 15~Hz in AirSim keeps flying. Targets are never given in advance. The drone finds objects, their colours and their positions with its own segmentation and depth cameras, builds a top-down map of roofs and tree canopy, and numbers the houses itself as it maps them, so an operator can say ``hover over house 3'' or ``land on the nearest house''. On a bank of 79 test commands (English, Hinglish, multi-step, corrections, questions, unsafe requests) Gemini produced the expected plan for 77 and the rule parser for all 79. In recorded AirSim runs one 20~s survey mapped 21--23 houses and numbered 20--22 of them, completed every hover and rooftop landing it was asked for by house number, orbited a landmark it had never seen at $20.4 \pm 0.1$~m for a commanded 20~m, and command shaping cut in-flight pitch wobble from 4.73$^\circ$ to 0.10$^\circ$ RMS. The same stack carries out camera-grounded tasks in the City map, including a landing on a 114~m glass tower, and flies a five-command wind-farm inspection in a third scene. All numbers in this report come from logged simulator runs.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Autonomous Aerial Navigation, Vision-and-Language Navigation (VLN), Large Language Models (LLM), Semantic Mapping, Artificial Potential Field (APF), AirSim Simulation.
+\end{IEEEkeywords}
+
+% ================== SECTION I: INTRODUCTION ==================
+\section{Introduction}
+
+Unmanned aerial vehicles (UAVs) are used for search-and-rescue, inspection, infrastructure monitoring and disaster response~\cite{shah2018airsim}. In these operations, non-expert operators need to direct the drone in plain words instead of flying it with joysticks or typing metric waypoints. Vision-and-Language Navigation (VLN)~\cite{anderson2018vln} addresses this by letting a robot interpret an instruction, ground the named things in its camera images, and move accordingly.
+
+Extending this to multirotors is harder than for ground robots. A drone carries momentum, flies in three dimensions among buildings, trees and wires, and must keep stabilising and avoiding obstacles continuously; it cannot simply stop and think.
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_framework.png}
+	\caption{TALON as built. The language loop (top) runs once per operator command: the web cockpit sends text, Gemini turns it into a JSON plan (rule parser as fallback; ``stop'' bypasses the model), and the task manager runs each step and selects targets. The perception-and-flight loop (bottom) runs continuously: AirSim cameras give objects with colour and 3D position, a top-down roof map in which the drone numbers the houses, and a canopy map; the flight controller sends shaped velocity commands at about 15~Hz.}
+	\label{fig:Proposed}
+\end{figure*}
+
+\subsection{Problem Statement and Limitations of Existing Works}
+Contemporary aerial VLN methods~\cite{gao2023aerialvln,zhang2024citynavagent,shah2022lmnav} share three limitations:
+
+\noindent\textbf{1) Blocking, discrete control.} AerialVLN~\cite{gao2023aerialvln} agents act in discrete steps, and CityNavAgent~\cite{zhang2024citynavagent} consults a large language model throughout the flight, so decisions take seconds and the drone flies stop-and-go.
+
+\noindent\textbf{2) Targets known in advance.} Many pipelines assume the target is a node of a pre-built graph or a known coordinate. When the named object has not been seen, they have nothing to fly to.
+
+\noindent\textbf{3) No interruption.} A command is executed as one batch. A correction such as \textit{``no, the other one''} or \textit{``stop!''} cannot pre-empt the running plan.
+
+The question this project addresses is therefore: \textit{how can a multirotor follow open-ended spoken or typed instructions, find the named targets with its own cameras, and stay smooth and interruptible while a slow language model is in the loop?}
+
+\subsection{Key Contributions}
+\begin{itemize}
+    \setlength{\itemsep}{1.5pt}
+    \setlength{\parskip}{0pt}
+	\item \textbf{Decoupled language and flight loops.} Gemini plans while a controller running at about 15~Hz keeps flying. A rule-based parser handles a command in 0.11~s (median) and takes over when the model is slow or unavailable; ``stop'' is acted on without the model.
+	\item \textbf{Open-ended command understanding.} English, Hinglish, multi-step, relative (``climb 10 more metres''), corrective (``no, the other one'') and question commands are mapped to one JSON plan format; 77/79 test commands with Gemini and 79/79 with the rule parser.
+	\item \textbf{Camera-only scene understanding.} Objects (cars, houses, pools, trees, \dots) with colour, side, distance and 3D position come from the drone's segmentation and depth cameras. A roof map lets the drone number the houses itself, and a canopy map keeps hovers and landings clear of trees.
+	\item \textbf{Search instead of guessing.} A target that has not been seen triggers a camera sweep and climb rather than flight to an invented coordinate.
+	\item \textbf{Smooth flight and safe landing.} Acceleration-limited command shaping cut pitch wobble from 4.73$^\circ$ to 0.10$^\circ$ RMS; landings use a directly commanded descent with a touchdown check, including on rooftops.
+	\item \textbf{One stack, three scenes.} The same language, perception and flight layers run in the Neighborhood and City maps and fly a wind-farm inspection with camera gimbal and zoom.
+\end{itemize}
+
+% ================== SECTION II: RELATED WORK ==================
+\section{Related Work}
+
+\begin{table*}[t]
+	\centering
+	\small
+	\setlength{\tabcolsep}{3.5pt}
+	\renewcommand{\arraystretch}{1.05}
+	\begin{tabular}{p{2.8cm} p{2.1cm} p{5.6cm} p{5.9cm}}
+		\hline
+		\textbf{Research Category} & \textbf{Key References} & \textbf{Representative Approaches} & \textbf{Identified Limitations \& Gaps} \\
+		\hline
+		Aerial VLN & AerialVLN~\cite{gao2023aerialvln}, CityNavAgent~\cite{zhang2024citynavagent}, VLN~\cite{anderson2018vln} & Cross-modal attention; topological graph navigation; hierarchical semantic memory. & Discrete viewpoints; seconds per decision; no continuous obstacle avoidance. \\
+		Embodied LLM Planning & LM-Nav~\cite{shah2022lmnav}, SayCan~\cite{ahn2022saycan}, Inner Monologue~\cite{huang2022inner}, Gemini~\cite{gemini2024report} & LLM reasoning over visual graphs; affordance grounding; step-by-step decomposition. & Inference latency inside the loop; no pre-emption of a running plan. \\
+		Open-Vocabulary Perception & YOLO-World~\cite{cheng2024yoloworld}, Grounding DINO~\cite{liu2023groundingdino}, SAM~\cite{kirillov2023sam} & Text-prompted detection and segmentation. & Heavy models; no direct link to metric 3D targets for flight. \\
+		Reactive Navigation & Khatib~\cite{khatib1986apf}, AirSim~\cite{shah2018airsim} & Potential fields; local velocity control. & No understanding of language or of what the obstacles are. \\
+		\textbf{This work} & \textbf{TALON} & \textbf{LLM-to-JSON plans with rule fallback; $\sim$15~Hz flight loop; camera-built object, roof and canopy maps; drone-numbered houses; camera search.} & \textbf{Simulation only; house numbers depend on the order of mapping; colour of dark objects unreliable.} \\
+		\hline
+	\end{tabular}
+	\caption{Summary of related work across aerial navigation, embodied language models, perception and reactive control.}
+	\label{tab:related_work}
+\end{table*}
+
+\subsection{Vision-and-Language Navigation for UAVs}
+VLN asks an embodied agent to follow linguistic directions~\cite{anderson2018vln}. AerialVLN~\cite{gao2023aerialvln} introduced an outdoor UAV benchmark, and CityNavAgent~\cite{zhang2024citynavagent} added hierarchical semantic planning and global memory for city-scale navigation. Both formulate navigation as transitions between pre-sampled viewpoints, which suits a benchmark but not continuous multirotor flight.
+
+\subsection{LLMs and Perception in Robotics}
+Language models give robots zero-shot task decomposition~\cite{shah2022lmnav,ahn2022saycan,huang2022inner}: LM-Nav~\cite{shah2022lmnav} combined GPT-3 with visual topological navigation, and SayCan~\cite{ahn2022saycan} grounded a language model in robot affordances. Open-vocabulary detectors such as Grounding DINO~\cite{liu2023groundingdino} and YOLO-World~\cite{cheng2024yoloworld} detect arbitrary classes, but turning detections into flight targets fast enough for control remains a separate problem.
+
+\subsection{Research Gap}
+As Table~\ref{tab:related_work} shows, language-level systems run at well under 1~Hz and assume known targets, while reactive controllers run fast but understand nothing. TALON joins them: the language model only writes a plan, the flight loop never waits for it, and every target comes from the drone's own cameras.
+
+% ================== SECTION III: METHODOLOGY ==================
+\section{Methodology}
+
+\subsection{System Overview}
+TALON has two loops (Fig.~\ref{fig:Proposed}). The \textbf{language loop} runs once per command: the web cockpit (Fig.~\ref{fig:Cockpit}) sends the text, the command parser returns a plan, and the task manager executes it step by step. The \textbf{perception-and-flight loop} runs continuously in its own threads: it reads the AirSim cameras, updates the object tracks and maps, and sends velocity commands at about 15~Hz. A new command replaces the running task at any time.
+
+\begin{figure}[t]
+	\centering
+	\includegraphics[width=\linewidth]{images/fig_cockpit.jpg}
+	\caption{Web cockpit in the Neighborhood map: camera feed with detections, distances and drone-given house numbers; heading tape (0$^\circ$ = north) above the command box, clickable to add a heading to a command; quick-command chips; telemetry and the narration of every decision.}
+	\label{fig:Cockpit}
+\end{figure}
+
+\subsection{Command Understanding}
+Each command is sent to Gemini (\texttt{gemini-3.5-flash-lite}, temperature 0) with a system prompt that defines one JSON plan format: a list of steps, each with an action (take off, altitude, go to, hover over, fly over, orbit, land on, land near, move by direction, face a heading, survey, look around, photo, query, stop, \dots) and slots (object class, colour, side, ordinal, attribute, house number, ``next to'' anchor, distance, heading, radius, revolutions, speed). The model only translates language; it never sees images or invents coordinates. The current altitude, heading and mapped houses are passed as context so that relative commands (``go down by 5~m'') resolve correctly.
+
+If the model has not answered within 7~s, or its answer does not parse, a rule-based parser produces a plan of the same format from keyword and pattern matching (numbers in words or digits, attached units such as ``40m'', compass names and degrees, Hinglish verbs and nouns, ``then''/``phir'' step separators). ``Stop'' and its variants are detected by the rule parser before the model is called and act immediately. Commands that cannot be grounded (``follow that person'', ``fly over the pothole'') or are unsafe (``fly into the house'') get a spoken-style reply instead of motion; altitudes are clamped to 3--120~m and speeds to 1--8~m/s.
+
+\subsection{Perception and 3D Grounding}
+In the Neighborhood map, AirSim's segmentation camera labels each pixel with an object class (classes are assigned by mesh type, never by position); pools are found by their colour in the RGB image, and colour names are read from the RGB pixels of each object. In the City map the same approach is used: every mesh starts as a building, and named meshes are re-labelled as cars, fountain, trees, bus stops or road; moving traffic is labelled as cars. Each pixel $(u,v)$ of an object region with depth $Z$ gives the camera-frame point
+\begin{equation}
+    X_c = \frac{(u - c_x) Z}{f_x}, \quad Y_c = \frac{(v - c_y) Z}{f_y}, \quad Z_c = Z,
+\end{equation}
+with focal lengths $f_x, f_y$ and principal point $(c_x, c_y)$ from the 90$^\circ$ field of view. Pixels on a mask edge pick up the depth of whatever is behind the object, so pixels further than $\max(2.5~\text{m}, 0.2\,\tilde{Z})$ from the object's median depth $\tilde{Z}$ are dropped ($0.35\,\tilde{Z}$ for houses). The points are moved to the world frame with the camera pose returned with the image,
+\begin{equation}
+    P_w = R_b^w(\phi, \theta, \psi) \left( R_c^b P_c + t_c^b \right) + p_{\text{drone}}.
+    \label{eq:coord_transform}
+\end{equation}
+and the object's position is the median of its world points. Detections are associated over frames into tracks that keep an averaged position, colour votes and an observation count; only tracks seen at least twice are used as targets.
+
+\subsection{Roof Map and Drone-Given House Numbers}
+Houses are too large to be single points, so house pixels are back-projected into a top-down grid with 1~m cells around the take-off point. A cell counts as roof after house points have landed in it in three frames; its height is the mean of those points, which resists stray depth from trees. Every 0.7~s the occupied cells are closed morphologically and split into connected components; components smaller than 30~m$^2$ are ignored. Each component keeps its identity between rebuilds through the cells it shares with the previous labelling (or a centre within 6~m), and two components that grow together are merged.
+
+The drone numbers the houses itself: a house that has stayed on the map for 2~s receives the next number (1, 2, 3, \dots), and when two houses merge the smaller number survives. The number is drawn on that roof in the camera feed and on the heading tape, and commands such as ``hover over house 3'' or ``land on house 2'' refer to it. Nothing is written in the simulated world, so the numbering depends on the order in which the camera maps the houses and can differ between runs. (An optional mode instead paints numbers and ArUco tags on the roofs and reads them with a zoom camera; it was used in development and is not part of the results below.)
+
+A second grid stores the height of the tree canopy from tree pixels. It gives the transit height over trees, rejects hover points inside branches, and rejects roof touch-down points that are under a tree. For a rooftop landing, the touch-down point is a high roof cell with roof all around it, nearest the house's centre.
+
+\subsection{Target Selection}
+A step names an object by class and optional colour, side (front, left, right, behind, relative to the heading when the command was given), nearest/farthest, ordinal (``the second car on the left''), attribute (biggest, smallest, tallest), an anchor (``the car next to the pool'', ``closest to house 3''), a compass heading, or a house number. ``No, the other one'' re-runs the selection excluding the previous target.
+
+\subsection{Flight Control}
+The controller runs at about 15~Hz in AirSim (15.5~Hz median over the recorded takes). Towards a goal $p_{\text{tgt}}$ the attractive velocity is proportional to the error, $v_{\text{att}} = \text{clip}(k_p (p_{\text{tgt}} - p), v_{\max})$ with a 6~m/s limit. Obstacles come from the forward depth image in the spirit of potential fields~\cite{khatib1986apf}: let $r$ be the fraction of pixels in the central half of the image closer than $d_0$ (3--4~m). When $r$ exceeds 0.15, a repulsive velocity is added that backs off, slides towards the side with fewer close pixels and climbs,
+\begin{equation}
+    v_{\text{rep}} = R_z(\psi)\begin{bmatrix} -3.0 \\ \pm 2.0 \\ 0 \end{bmatrix} + \begin{bmatrix} 0 \\ 0 \\ -2.5 \end{bmatrix}\ \text{m/s},
+\end{equation}
+and forward speed is reduced in proportion to the severity $s = \text{clip}\big((r - 0.15)/(0.5 - 0.15), 0, 1\big)$. While a target is blocked the transit altitude is raised step by step, so the drone climbs over a tree line instead of oscillating in front of it; transits and orbits in the Neighborhood stay at least 18~m high, above the canopy.
+
+\textbf{Command shaping.} AirSim services RPCs about once per game tick, so commands reached the vehicle at $\sim$9~Hz. Short 0.1~s velocity commands expired between updates and the autopilot braked to hover in the gap, which produced a continuous pitch rock. Each command is now held for $3\bar{T}$ (clipped to 0.3--1.0~s, $\bar{T}$ the measured command period) and its change is rate-limited:
+\begin{equation}
+    v_k = v_{k-1} + \text{clip}_{\,a_{\max}\Delta t}\!\left(v_k^{*} - v_{k-1}\right),
+\end{equation}
+with $a_{\max} = 2.5$~m/s$^2$ horizontally and 2~m/s$^2$ vertically. Vertical speed near a commanded height is also limited to what can still be braked, $|v_z| \le \sqrt{2 \cdot 0.7\, a_{z,\max} |\Delta z|}$, which removed sinking below hover heights.
+
+\textbf{Landing.} The final descent is commanded directly (no obstacle term, which would push the drone off a roof), with the horizontal position held over the touch-down point. Touchdown is accepted when AirSim reports contact or a collision, or when the commanded descent has made no progress for 4~s; only then are the motors disarmed.
+
+\subsection{Active Visual Search}
+If the named target is not in the tracks, the drone does not substitute a guessed coordinate. It turns 360$^\circ$ in place, climbs to a search altitude and sweeps again; on a detection it locks the target and continues the step, otherwise it holds position and reports that the target was not found, listing what it does know (for houses: the numbers given so far). ``Survey the area'' runs the same climb-and-turn explicitly to map and number the houses around the drone.
+
+% ================== SECTION IV: RESULTS AND DISCUSSION ==================
+\section{Results and Discussion}
+
+\subsection{Experimental Setup}
+All experiments ran live in Microsoft AirSim~\cite{shah2018airsim} on Unreal Engine, on one laptop (Intel Core i7-13650HX, NVIDIA GeForce RTX 4060 Laptop GPU, Windows~11). The quadrotor uses AirSim's SimpleFlight controller and a forward RGB, depth and segmentation camera (scene $640 \times 360$, depth $160 \times 90$, 90$^\circ$ field of view) on a gimbal with zoom. Three scenes were used: \textbf{CityEnviron}, a dense downtown with high-rise buildings; \textbf{Neighborhood}, a suburb with two-storey houses, trees, pools and parked cars; and a \textbf{wind-farm inspection} scene with two turbines, a power line and a solar farm. Commands were typed text sent to the cockpit API at scripted times by a director script, which also logged telemetry (10~Hz), every narration event and the landmark memory; all numbers below come from these logs and can be reproduced with the \texttt{demo/} scripts.
+
+\subsection{Command Understanding}
+A bank of 79 commands was written to cover what an examiner might type, each with its expected plan. Table~\ref{tab:prompts} shows the results. Gemini's two misses were ``go down by 5~m'' (read as an absolute altitude of 5~m) and ``do a full 360 and tell me what you see'' (an extra description step was added, which is arguably correct). During the recorded Neighborhood runs with Gemini, all 41 commands were handled, with a median of 1.35~s and a 90th percentile of 2.8~s from command to plan. In the six final Neighborhood and City demonstration takes, Gemini planned all 22 commands with a median of 1.7~s and a 90th percentile of 3.5~s.
+
+\begin{table}[htbp]
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\renewcommand{\arraystretch}{1.08}
+	\begin{tabular}{lccc}
+		\hline
+		\textbf{Category} & \textbf{Commands} & \textbf{Gemini} & \textbf{Rule parser} \\
+		\hline
+		Basic flight (take off, land, altitude) & 16 & 15 & 16 \\
+		Motion by direction and heading & 13 & 12 & 13 \\
+		Objects (colour, side, ordinal, anchor) & 15 & 15 & 15 \\
+		Houses by number & 10 & 10 & 10 \\
+		Multi-step plans & 3 & 3 & 3 \\
+		Questions & 9 & 9 & 9 \\
+		Corrections (``the other one'') & 3 & 3 & 3 \\
+		Unsafe or impossible & 3 & 3 & 3 \\
+		Hinglish & 7 & 7 & 7 \\
+		\hline
+		\textbf{Total} & \textbf{79} & \textbf{77} & \textbf{79} \\
+		\hline
+	\end{tabular}
+	\caption{Expected plan produced, per command category (\texttt{demo/eval\_prompts.py}).}
+	\label{tab:prompts}
+\end{table}
+
+\subsection{Camera-Grounded Tasks in the Neighborhood}
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.85\textwidth]{images/fig_nh_tasks.jpg}
+	\caption{Recorded Neighborhood runs, drone camera feed. (a)~``move and hover over the red car'': the car is found by the segmentation camera and its colour by the RGB pixels (green box = target). (b)~After ``survey the area'': the yellow numbers are the house numbers the drone gave while mapping; the heading tape shows them by bearing. (c)~``hover over house 3'': the drone above the house it numbered 3. (d)~``land on house 2'': touched down on that roof at 9.1~m height, motors off.}
+	\label{fig:NHTasks}
+\end{figure*}
+
+\begin{figure}[t]
+	\centering
+	\includegraphics[width=0.9\linewidth]{images/fig_house_map.png}
+	\caption{Top-down map built by the drone's camera during one Neighborhood session (north up): roofs (blue) with the numbers the drone gave them, tree canopy (green) and the drone (yellow). Gaps in the numbering are houses that merged with a neighbour after being numbered.}
+	\label{fig:HouseMap}
+\end{figure}
+
+Fig.~\ref{fig:NHTasks} and Fig.~\ref{fig:HouseMap} show the camera-grounded tasks. In two runs of the same script, one ``survey the area'' (climb to 30~m and a 360$^\circ$ turn, about 20~s) mapped 23 and 21 houses and had numbered 22 and 20 of them (a house is numbered after 2~s on the map). In both runs ``hover over house 3'' and ``land on house 2'' then completed on the house carrying that number (4 of 4 commands); the rooftop landings touched down at roof heights of 9.1 and 8.9~m. In a separate run, ``move and hover over the red car'' found the car 51~m away and hovered above it, and ``land on the nearest house'' chose a house 28~m away and landed on its roof at 6.7~m. A 16-step examination script (take off, survey, questions, house by number, motion, ``no, the other one'', a double orbit, an unsafe request, a photo, landing next to the pool and a multi-step return) answered every step; the director graded the take as failed only because the photo reply was not yet in its list of acknowledgement events, which has since been fixed. A six-step Hinglish and multi-step script with Gemini (``bhai upar uddo 25 meter tak'', ``fly in a square of 20 m'', \dots) was graded as passed.
+
+\textbf{Final demonstration takes.} Two further Neighborhood takes used Gemini for every command. In the first, five commands (``fly to the blue car on the left'', ``hover over the swimming pool'', ``turn around'', ``circle the house in front of you'', ``land on the roof of the nearest house'') were flown in one 174~s, 305~m flight that ended on the roof of house \#4 at 4.1~m, motors off. In the second, ``survey the area and tell me how many houses have a swimming pool'' mapped 25 houses, numbered 24 and answered that 3 of them have a pool (4 pools seen in total). Both were graded as passed.
+
+\subsection{Camera-Grounded Tasks in the City}
+The same task layer runs in CityEnviron with segmentation classes for buildings, cars, the fountain and trees. In one take (219~s, 433~m) the drone turned left, flew to the fountain and held 30~m from it, circled it, went to ``the tallest building'' (reached at 121~m altitude) and landed ``on top of the glass building'' at a roof height of 113.6~m, motors off. A second take (187~s, 436~m) included a mid-flight correction (``no wait, go to the fountain instead''), a Hinglish command (``red car ki taraf jao'', reached at 10~m) and ``circle the glass tower at 30~m radius''. Both takes were graded as passed; in the City the orbit is flown above the roof line, because the inward-facing camera cannot see walls beside the drone.
+
+\subsection{Wind-Farm Inspection in a Third Scene}
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.80\textwidth]{images/fig_wind.png}
+	\caption{Photos taken by the drone's camera during the recorded wind-farm inspection: the nacelle from above and behind, a view from the 45~m arc around the hub, a blade at about 4$\times$ zoom from 45~m, and a solar row with the camera pointing straight down.}
+	\label{fig:Wind}
+\end{figure*}
+
+To test the flight layer outside the two navigation maps, TALON flew an inspection mission in an AirSim wind-farm scene with two turbines, a power line and a solar farm (Fig.~\ref{fig:Wind}). Five commands were given (``take off and tell me what you can see around us'', ``inspect the nearest wind turbine'', ``get a closer look at that blade'', ``now do the same for the second turbine'', ``check the solar panels on the way back, then come home and land''). The inspection legs are planned from the site layout. For each turbine the drone flies a route that stays outside the rotor disc, scans the tower bottom to top in 3--5 levels with the gimbal aimed at the tower, photographs the nacelle, and flies a 45~m arc around the hub, 15~m outside the blade tips, with the camera held on the hub. For the close-up it narrows the field of view from 90$^\circ$ to 22$^\circ$ and keeps, from each burst of frames, the one in which the segmentation camera sees the most blade. The solar farm is swept in five lawnmower passes at 15~m with the camera pointing down. The take covered 1.17~km in 8.3~min, took 48 photos, returned to the take-off point and landed, and was graded as passed.
+
+\subsection{Recorded Missions with Earlier Perception}
+The following runs were recorded earlier with the same flight stack (CityEnviron with segmentation perception, and Neighborhood with a YOLOv8n COCO detector on the CPU) and with the rule-based parser, since the Gemini API returned HTTP~503 (overloaded) errors at the time.
+
+\begin{figure}[htbp]
+	\centering
+	\includegraphics[width=0.95\linewidth]{images/fig_city_trajectory.png}
+	\caption{Top-down flown path of the recorded CityEnviron mission with landmarks held in spatial memory. Numbers mark where each operator command began: (0)~takeoff, (1)~``fly to the blue building'', (2)~``climb to 45 metres'', (3)~``circle the blue building once at 30m radius and 40m altitude'', (4)~``go to the tower'', (5)~``no, go back to the blue building'', (6)~memory query, (7)~``go to the tower'', (8)~``stop''.}
+	\label{fig:CityTrajectory}
+\end{figure}
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_city_timeline.png}
+	\caption{Altitude and speed over the CityEnviron mission; dotted lines mark the commands of Fig.~\ref{fig:CityTrajectory}. The drone climbs over rooftops before transiting (1), holds 40~m during the 86~s orbit (3), diverts mid-flight (4--5), and brakes from 4.0~m/s to below 1~m/s within 0.43~s of the stop command (8).}
+	\label{fig:CityTimeline}
+\end{figure*}
+
+\textbf{CityEnviron mission.} The nine-command mission (Fig.~\ref{fig:CityTrajectory}, Fig.~\ref{fig:CityTimeline}) covered 347~m in 182~s, with a median of 0.35~s from command to acknowledgement. The orbit took 86~s at a measured radius of $29.7 \pm 2.4$~m about the landmark's remembered position (commanded 30~m) at 40~m altitude. The correction re-targeted the drone 10~s into a transit and returned it to the previously visited building from memory. The stop, which bypasses language interpretation, brought the speed from 4.0~m/s to below 1~m/s within 0.43~s (bounded by the 10~Hz log).
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.85\textwidth]{images/fig_nh_orbit_landing.png}
+	\caption{Earlier Neighborhood mission (YOLOv8n COCO perception). Left: flown path, an orbit of a detected car (commanded 15~m radius, 15~m altitude) and touchdown. Right: altitude profile; commands are (0)~takeoff, (1)~``fly to the traffic light'', (2)~orbit, (3)~memory query, (4)~``descend to 3 metres'' (clamped to the then 5~m floor), (5)~land.}
+	\label{fig:NHRun}
+\end{figure*}
+
+\textbf{Neighborhood mission.} With COCO classes (cars, traffic lights) the same command set transferred unchanged (Fig.~\ref{fig:NHRun}): the orbit completed in 41~s at 15~m altitude, and the landing brought the vehicle from 5~m to the ground (0.37~m) in 22~s.
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_latency.png}
+	\caption{Measured latencies in the earlier runs. Left: cost of one AirSim \texttt{simGetImages} call per request type at $256\times144$ in CityEnviron (median of five calls). Right: time from an operator command to the handled intent, for the Gemini planner (45 handled, 5 never handled) and the rule-based parser (19 handled).}
+	\label{fig:Latency}
+\end{figure*}
+
+\textbf{Latency.} Requesting float depth costs 175~ms per AirSim call against 63~ms for scene plus segmentation (Fig.~\ref{fig:Latency}), so depth is requested at low resolution and the browser feed uses its own image stream. Perception throughput in the live simulator was 2--6 frames per second, bounded by image transfer rather than by detection. In those earlier runs Gemini took a median of 4.1~s per command and 5 of 50 commands were never handled during the API overload, which is why the rule parser is kept as a fallback with a 7~s timeout; in the later Neighborhood runs the median was 1.35~s.
+
+\begin{figure*}[t]
+	\centering
+	\includegraphics[width=0.92\textwidth]{images/fig_search_smoothing.png}
+	\caption{Search and smooth flight, recorded in CityEnviron. (a)~``circle the fountain once at 20m radius'' with the fountain never seen: hover sweep, lock at 32~m, approach, orbit. (b)~Heading during the search; the target is found 9~s into the sweep. (c)~Pitch during the same ``fly to the blue building'' transit before and after command shaping.}
+	\label{fig:SearchSmooth}
+\end{figure*}
+
+\textbf{Active search.} In Fig.~\ref{fig:SearchSmooth}(a,b) the fountain was not in memory; the sweep found it after 218$^\circ$ (9~s), and the orbit settled within 10~s to $20.4 \pm 0.1$~m for a commanded 20~m. For landmarks absent from the scene (``red building'', ``hospital'') the drone completed both sweeps, held position and reported that the target was not found within 8--28~s in 9 of 10 such requests over five runs (one request timed out without a report), instead of flying to an invented point.
+
+\textbf{Smooth flight.} With command shaping, pitch wobble during transit fell from 4.73$^\circ$ to 0.10$^\circ$ RMS (peak-to-peak 18.5$^\circ$ to 1.4$^\circ$, Fig.~\ref{fig:SearchSmooth}(c)), and the same transit finished in 16.8~s instead of 25.0~s.
+
+\subsection{Summary of Measured Results}
+Table~\ref{tab:summary} collects the measurements. We did not run the baselines of Table~\ref{tab:related_work} in our simulator, so no head-to-head success-rate comparison is claimed.
+
+\begin{table}[htbp]
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{3pt}
+	\renewcommand{\arraystretch}{1.08}
+	\begin{tabular}{p{4.3cm}p{3.6cm}}
+		\hline
+		\textbf{Measure} & \textbf{Result} \\
+		\hline
+		Commands understood (79-command bank) & Gemini 77, rules 79 \\
+		Command to plan, Gemini (41 commands) & 1.35~s median, 2.8~s p90 \\
+		Command to plan, Gemini (22, final takes) & 1.7~s median, 3.5~s p90 \\
+		Command to plan, rule parser & 0.11~s median, 0.43~s max \\
+		Houses mapped / numbered in one survey & 21--23 / 20--22 in $\sim$20~s \\
+		Hover / land by drone-given number & 4 of 4 on that house \\
+		Rooftop landings (graded takes) & 5, motors off; incl. 114~m tower \\
+		Orbit radius (commanded 20 / 30~m) & $20.4 \pm 0.1$ / $29.7 \pm 2.4$~m \\
+		Pitch wobble, before $\to$ after & 4.73$^\circ$ $\to$ 0.10$^\circ$ RMS \\
+		Stop from 4~m/s (before shaping) & $<1$~m/s in 0.43~s \\
+		Control loop in AirSim & 15.5~Hz median \\
+		Wind-farm inspection & 1.17~km, 48 photos, landed \\
+		\hline
+	\end{tabular}
+	\caption{Measured results from logged AirSim runs.}
+	\label{tab:summary}
+\end{table}
+
+\subsection{Limitations}
+The system runs only in simulation, and the Neighborhood perception uses AirSim's ground-truth segmentation; a real drone would need a learned segmenter or detector in its place. House numbers depend on the order in which houses are mapped, so they change between runs and a house can lose its number to a neighbour it merges with. Colours are read from shaded pixels, so many dark cars read as ``blue''. Large buildings in the City map split into several memory entries of one class. The obstacle term only sees the forward camera, so low straight transits can press against rooftops. Perception runs at a few frames per second because of simulator image transfer. The cloud language model adds seconds and can fail under provider overload, which the rule parser covers only for phrasings it knows. In the wind-farm scene the asset positions come from the site layout rather than from the camera.
+
+% ================== SECTION V: CONCLUSION ==================
+\section{Conclusion}
+TALON lets an operator fly a drone in AirSim with plain English or Hinglish. Separating the language loop from a flight loop running at about 15~Hz keeps the flight smooth and interruptible while Gemini plans, with a rule parser as fallback and an immediate stop. Every target comes from the drone's own cameras: objects with colour and position, a roof map in which the drone numbers the houses itself, and a canopy map for safe hovers and rooftop landings; an unseen target triggers a search rather than a guess. In logged runs the system understood 77--79 of 79 test commands, numbered 20--22 houses in a 20~s survey, completed every hover and landing asked for by house number, and flew with 0.10$^\circ$ RMS pitch wobble. The same stack completed graded demonstration takes in the City map, including a landing on a 114~m glass tower, and a five-command wind-farm inspection.
+
+\subsection{Future Work}
+Next steps are a learned segmenter in place of simulator ground truth, reading real house numbers with OCR so that numbers stay fixed between runs, a wider obstacle view, and transfer to a PX4 quadrotor with onboard compute.
+
+% ================== DECLARATIONS ==================
+\section*{LLM Usage Declaration}
+Generative AI assistants (Google Gemini and Anthropic Claude) were used during development for writing and debugging code, generating figures and drafting text. Gemini is also a component of the system, where it turns operator commands into plans. The authors designed the system, directed and checked the work, ran the experiments and take full responsibility for the submitted work.
+
+\section*{Acknowledgments}
+The authors express their gratitude to Dr. Radhe Shyam Sharma and Dr. Praful Hambarde for their guidance throughout the AR511 Autonomous Mobile Robot course at the Indian Institute of Technology Mandi.
+
+% ================== REFERENCES ==================
+{\scriptsize
+\def\IEEEbibitemsep{0pt plus 0.2pt}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+}
+
+\end{document}

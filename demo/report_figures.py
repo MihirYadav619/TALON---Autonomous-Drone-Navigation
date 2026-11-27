@@ -1,6 +1,6 @@
 """Report figures built only from logged AirSim runs (demo_output/runs/*).
 
-    python demo/report_figures.py            -> Project_template/images/fig_*.png
+    python demo/report_figures.py            -> report/images/fig_*.png
                                                 and prints the measured numbers quoted in the text
 """
 
@@ -17,7 +17,7 @@ import numpy as np  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 RUNS = os.path.join(os.path.dirname(REPO), "demo_output", "runs")
-OUT = os.path.join(REPO, "Project_template", "images")
+OUT = os.path.join(REPO, "report", "images")
 
 # Reference categorical palette (validated on white; slots 3-5 < 3:1, so every
 # landmark class also has its own marker shape and a direct label).

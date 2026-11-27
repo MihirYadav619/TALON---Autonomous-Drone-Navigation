@@ -191,9 +191,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5020"))
+    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5000"))
     ap.add_argument("--window", default="CityEnviron,AirSimNH,Blocks")
-    ap.add_argument("--rpc-port", type=int, default=int(os.environ.get("TALON_RPC_PORT", "41471")),
+    ap.add_argument("--rpc-port", type=int, default=int(os.environ.get("TALON_RPC_PORT", "41451")),
                     help="record only the simulator that listens on this AirSim port")
     ap.add_argument("--preroll", type=float, default=3.0)
     ap.add_argument("--postroll", type=float, default=3.0)
