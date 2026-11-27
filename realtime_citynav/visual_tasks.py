@@ -581,6 +581,19 @@ class HouseMap:
             np.add.at(self.zn, (ij[:, 0], ij[:, 1]), 1.0)
             np.minimum.at(self.zmin, (ij[:, 0], ij[:, 1]), z.astype(np.float32))
 
+    def max_height_near(self, xy, radius: float) -> float:
+        """Highest roof point mapped within `radius` m of xy (m above ground), 0 if none."""
+        ij, ok = self._cells(np.asarray(xy, float)[None, :2])
+        if not ok[0]:
+            return 0.0
+        i, j = ij[0]
+        k = int(math.ceil(radius / self.RES))
+        with self._lock:
+            win = self.zmin[max(i - k, 0):i + k + 1, max(j - k, 0):j + k + 1]
+            cnt = self.cnt[max(i - k, 0):i + k + 1, max(j - k, 0):j + k + 1]
+        win = win[(cnt >= self.MIN_HITS) & np.isfinite(win)]
+        return float(-win.min()) if win.size else 0.0
+
     def blob_at(self, xy, radius: float = 0.0) -> Optional[int]:
         """Blob (house) id at a world point, looking up to `radius` metres around it."""
         ij, ok = self._cells(np.asarray(xy, float)[None, :2])
@@ -1574,6 +1587,11 @@ class VisualTaskManager:
                 # footprint is not trusted beyond a typical house: keep the circle tight
                 r = float(np.clip((t.footprint or 6.0) * 0.8 + 8.0, 12.0, ORBIT_MAX_AUTO_RADIUS))
             rev = float(np.clip(self.spec.revolutions or 1.0, 0.25, 5.0))
+            if _city():
+                # fly the circle above every roof it crosses (the camera faces the centre and
+                # cannot see a wall ahead on the circle)
+                ring = self.houses.max_height_near(t.pos[:2], r + 10.0)
+                transit_alt = float(min(max(transit_alt, ring + CLEARANCE), MAX_FLIGHT_ALT))
             with self.o._state_lock:
                 self.o.flight.set_orbit_target(center_xyz=t.pos, radius=r, altitude=transit_alt,
                                                speed=3.0, facing="INWARD", revolutions=rev, direction="CCW",

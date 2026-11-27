@@ -358,6 +358,6 @@ SCENARIOS["city_b"] = CITY_B
 NH_COUNT = [
     _T(),
     _S("Survey and count", "Survey the area and tell me how many houses have a swimming pool",
-       timeout=150, hold=6, speed=1.5),
+       timeout=150, hold=14, speed=1.0),
 ]
 SCENARIOS["nh_count"] = NH_COUNT

@@ -412,7 +412,8 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
         my0 = cy + ch + 16 + 30 + 34 * 6 + 16
     # command list: done (ticked), current (highlighted), still to come
     chats = [c for c in take.cues if c["do"] in ("chat", "voice")]
-    my1 = my0 + 60 + 38 * len(chats) if smooth else H - 24
+    wrapped = {id(c): wrap(c.get("text") or "", F_REPLY, cw - 70, d)[:2] for c in chats}
+    my1 = my0 + 60 + 34 * sum(len(w) for w in wrapped.values()) + 4 * len(chats) if smooth else H - 24
     rounded(d, (cx, my0, cx + cw, my1), PANEL)
     d.text((cx + 18, my0 + 10), "COMMANDS", font=F_SMALL, fill=DIM)
     y = my0 + 44
@@ -427,8 +428,10 @@ def render_frame_split(base, feed, take, t, cue, speed, section_alpha, env_label
             d.polygon([(mx - 7, my - 10), (mx - 7, my + 10), (mx + 10, my)], fill=col)
         else:                                                         # open circle
             d.ellipse([mx - 6, my - 6, mx + 6, my + 6], outline=col, width=2)
-        d.text((cx + 52, y), (c.get("text") or "")[:40], font=F_REPLY, fill=WHITE if cur else col)
-        y += 38
+        for ln in wrapped[id(c)]:
+            d.text((cx + 52, y), ln, font=F_REPLY, fill=WHITE if cur else col)
+            y += 34
+        y += 4
     if smooth and H - 24 - (my1 + 16) > 160:
         # what TALON said so far in this take, newest last
         ly0 = my1 + 16
