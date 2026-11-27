@@ -49,6 +49,9 @@
   </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden text-sm">
+  <div id="llm-banner" style="flex:0 0 auto;background:#7f1d1d;color:#fff;font-weight:600;text-align:center;padding:6px 12px;border-bottom:2px solid #f87171;">
+    &#9888; Gemini is unreachable right now: commands are handled by the onboard rule-based parser.
+  </div>
 
   <!-- Top Navbar -->
   <header class="bg-drone-card border-b border-drone-border px-5 py-3 flex items-center justify-between shrink-0">
@@ -539,6 +542,7 @@
         else if (n.event_type === "OPERATOR_INPUT" || n.event_type === "INTERRUPTION_HANDLED") badgeColor = "bg-amber-950 text-amber-300 border border-amber-800";
         else if (n.event_type === "VOICE_COMMAND") badgeColor = "bg-cyan-900 text-cyan-200 border border-cyan-600 font-bold";
         else if (n.event_type === "EMERGENCY_HOVER") badgeColor = "bg-rose-950 text-rose-300 border border-rose-600 font-bold animate-pulse";
+        else if (n.event_type === "LLM_FALLBACK") badgeColor = "bg-amber-950 text-amber-300 border border-amber-700";
         else if (n.event_type === "MISSION_COMPLETED") badgeColor = "bg-emerald-900 text-emerald-300 border border-emerald-700";
 
         const timeStr = n.timestamp ? new Date(n.timestamp * 1000).toLocaleTimeString() : "";

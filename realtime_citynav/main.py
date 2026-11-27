@@ -197,7 +197,9 @@ class CityNavOrchestrator:
                 self.llm_cmd = LLMCommandParser(self.config.cognitive.api_key, self.config.cognitive.model_name)
                 print(f"[Orchestrator] Commands understood by {self.config.cognitive.model_name} (rule parser as fallback).")
             except Exception as e:
-                print(f"[Orchestrator] LLM command parser disabled ({e}); rule parser only.")
+                from realtime_citynav import llm_status
+                llm_status.record("command parser init", e)
+                print(f"[Orchestrator] {llm_status.UNREACHABLE}")
         # zoom gimbal that reads the house-number tags painted on roofs (only when they are painted;
         # by default the drone numbers the houses itself)
         try:
@@ -966,13 +968,18 @@ class CityNavOrchestrator:
                     rule = parse_command(msg)
                     steps, reply, src = None, "", "rules"
                     # safety words act at once, without waiting for the LLM
-                    if self.llm_cmd is not None and not (rule is not None and rule.action == "stop"):
+                    if (self.llm_cmd is not None and self.llm_cmd.available
+                            and not (rule is not None and rule.action == "stop")):
                         r = self.llm_cmd.parse(msg, self._command_context())
                         if r is not None:
                             steps, reply = r
                             src = "Gemini"
+                            self._llm_down_said = False
                         else:
-                            print(f"[Orchestrator] LLM parse failed ({self.llm_cmd.last_error}); using rules.")
+                            print(f"[Orchestrator] {self.llm_cmd.last_error}")
+                            if not getattr(self, "_llm_down_said", False):
+                                self._llm_down_said = True
+                                self.narrator.emit_event("LLM_FALLBACK", self.llm_cmd.last_error)
                     if steps is None:
                         from realtime_citynav.visual_tasks import parse_plan
                         steps = parse_plan(msg) or None

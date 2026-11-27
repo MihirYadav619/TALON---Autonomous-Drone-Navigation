@@ -84,7 +84,7 @@ class DialogueManager:
             try:
                 self.client = genai.Client(api_key=self.api_key)
             except Exception as e:
-                print(f"[DialogueManager] Could not initialize Gemini client: {e}. Falling back to heuristic mode.")
+                from realtime_citynav import llm_status; llm_status.record("dialogue init", e); print(f"[DialogueManager] {llm_status.UNREACHABLE}")
                 self.client = None
 
     def register_known_landmark(self, name: str, center: Optional[np.ndarray] = None) -> None:
@@ -402,7 +402,7 @@ class DialogueManager:
                 if plan and plan.get("subgoals"):
                     return plan["subgoals"]
             except Exception as e:
-                print(f"[DialogueManager] Gemini instruction parsing failed: {e}. Using heuristic fallback.")
+                from realtime_citynav import llm_status; llm_status.record("instruction parsing", e); print(f"[DialogueManager] {llm_status.UNREACHABLE}")
 
         # Heuristic fallback parser
         return self._heuristic_parse_instruction(instruction)
@@ -621,7 +621,7 @@ class DialogueManager:
                 })
                 return data
             except Exception as e:
-                print(f"[DialogueManager] Gemini interruption handling failed: {e}. Using heuristic fallback.")
+                from realtime_citynav import llm_status; llm_status.record("interruption handling", e); print(f"[DialogueManager] {llm_status.UNREACHABLE}")
 
         # Heuristic fallback classifier
         res = self._heuristic_classify_interruption(msg, cur_target_str, memory_summary)

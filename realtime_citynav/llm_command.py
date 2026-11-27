@@ -138,6 +138,13 @@ class LLMCommandParser:
         self.pool = cf.ThreadPoolExecutor(max_workers=2)
         self.last_latency = None
         self.last_error = None
+        # after a failure, skip Gemini for a while so each command doesn't wait for the timeout
+        self.retry_after_s = 60.0
+        self.unavailable_until = 0.0
+
+    @property
+    def available(self) -> bool:
+        return time.time() >= self.unavailable_until
 
     def _call(self, text: str, context: str) -> str:
         from google.genai import types
@@ -160,5 +167,8 @@ class LLMCommandParser:
             self.last_latency, self.last_error = time.time() - t0, None
             return steps, str(data.get("reply", "")).strip()
         except Exception as e:
-            self.last_latency, self.last_error = time.time() - t0, f"{type(e).__name__}: {str(e)[:120]}"
+            from realtime_citynav import llm_status
+            llm_status.record("command parser", e)
+            self.last_latency, self.last_error = time.time() - t0, llm_status.UNREACHABLE
+            self.unavailable_until = time.time() + self.retry_after_s
             return None

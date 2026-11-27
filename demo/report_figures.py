@@ -240,9 +240,82 @@ def fig_latency():
             "rule_n": len(rule), "rule_median": st.median(rule), "rule_max": max(rule), "rule_lost": rule_miss}
 
 
+# ------------------------------------------------------------------ figure 5: active search + smoothing
+def fig_search_smooth(run="search6"):
+    r = load(run)
+    tel, steps = r["tel"], r["steps"]
+    cmd = next(s for s in steps if "circle" in (s.get("text") or ""))
+    t0 = cmd["t"]
+    ev = {x["event_type"]: x["t"] - t0 for x in cmd["replies"]}
+    seg = [x for x in tel if t0 - 0.5 <= x["t"] <= cmd["t_end"]]
+    pos = np.array([x["position"] for x in seg])
+    tt = np.array([x["t"] - t0 for x in seg])
+    yaw = np.degrees(np.unwrap([x["yaw"] for x in seg]))
+    yaw -= yaw[0]
+    orb = [x for x in seg if x.get("is_orbiting") and x.get("orbit_center")]
+    oc = orb[0]["orbit_center"]
+    radii = [math.dist(x["position"][:2], oc[:2]) for x in orb]
+    settle = next(k for k, v in enumerate(radii) if v >= 0.975 * orb[0]["orbit_radius"])
+    settle_s = orb[settle]["t"] - orb[0]["t"]
+    radii = radii[settle:]  # steady state, after the spiral-out from the arrival point
+
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(7.1, 2.25),
+                                     gridspec_kw={"width_ratios": [1, 1.15, 1.25], "wspace": 0.42})
+    # (a) top-down path, coloured by phase
+    found = tt < ev["TARGET_FOUND"]
+    a1.plot(pos[~found, 1], pos[~found, 0], color=BLUE, lw=1.4, label="approach + orbit")
+    a1.scatter(pos[found, 1], pos[found, 0], s=22, color=ORANGE, zorder=5, label="360° sweep (hover)")
+    a1.scatter(oc[1], oc[0], s=46, marker="D", color=YELLOW, edgecolor="white", lw=1.2, zorder=6, label="fountain")
+    a1.set_aspect("equal")
+    a1.set_xlabel("East y [m]")
+    a1.set_ylabel("North x [m]")
+    a1.set_title("(a) sweep → lock → orbit", loc="left")
+    a1.set_ylim(-6, 62)
+    a1.legend(loc="upper center", fontsize=5.6, handletextpad=0.3, borderaxespad=0.0, ncol=1)
+
+    # (b) yaw swept while searching
+    w = tt <= ev["ORBIT_STARTED"] + 3
+    a2.plot(tt[w], yaw[w], color=BLUE, lw=1.4)
+    for k, lab, dy in (("TARGET_FOUND", "target found", 0.04), ("ORBIT_STARTED", "orbit", 0.04)):
+        a2.axvline(ev[k], color=MUTED, lw=0.6, ls=(0, (2, 2)))
+        a2.text(ev[k] + 0.4, max(yaw[w]) * dy, lab, fontsize=6.5, color=INK2, va="bottom")
+    a2.set_xlabel("Time since command [s]")
+    a2.set_ylabel("Heading change [deg]")
+    a2.set_title("(b) heading while searching", loc="left")
+
+    # (c) pitch wobble before / after command shaping
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pitch_stats", os.path.join(HERE, "pitch_stats.py"))
+    ps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ps)
+    pstats = {}
+    for name, col, lab in (("pitch_before", ORANGE, "before"), ("pitch_after", BLUE, "after")):
+        R = json.load(open(os.path.join(RUNS, name + ".json")))
+        t = np.array([x["t"] for x in R])
+        p = np.array([x["pitch"] for x in R])
+        v = np.hypot([x["vx"] for x in R], [x["vy"] for x in R])
+        cr = np.where(v > 2.5)[0]
+        t1 = t[cr[0]]
+        m = (t >= t1) & (t <= t1 + 12)
+        s = ps.stats(os.path.join(RUNS, name + ".json"))
+        pstats[name] = s
+        a3.plot(t[m] - t1, p[m], color=col, lw=1.0, marker="." if lab == "before" else None, ms=2.5, label=f"{lab}: {s['wobble_rms_deg']:.2f}° RMS")
+    a3.set_xlabel("Cruise time [s]")
+    a3.set_ylabel("Pitch [deg]")
+    a3.set_title("(c) pitch in transit", loc="left")
+    a3.set_ylim(-12, 19)
+    a3.legend(loc="upper center", fontsize=6.0, handletextpad=0.3, ncol=2, columnspacing=0.8, borderaxespad=0.0)
+    fig.savefig(os.path.join(OUT, "fig_search_smoothing.png"))
+    plt.close(fig)
+    return {"run": run, "found_s": ev["TARGET_FOUND"], "orbit_start_s": ev["ORBIT_STARTED"],
+            "orbit_done_s": ev.get("ORBIT_COMPLETED"), "settle_s": settle_s, "radius_mean": st.mean(radii), "radius_sd": st.pstdev(radii),
+            "sweep_deg": float(yaw[tt <= ev["TARGET_FOUND"]].max()), "pitch": pstats}
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    res = {"city": fig_city(), "neighborhood": fig_nh(), "latency": fig_latency()}
+    res = {"city": fig_city(), "neighborhood": fig_nh(), "latency": fig_latency(),
+           "search_smoothing": fig_search_smooth()}
     with open(os.path.join(RUNS, "..", "report_numbers.json"), "w") as f:
         json.dump(res, f, indent=2)
     print(json.dumps(res, indent=2))

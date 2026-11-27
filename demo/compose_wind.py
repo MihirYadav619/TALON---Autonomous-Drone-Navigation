@@ -308,6 +308,12 @@ def render(base, feed, take, t, cue, speed, section_alpha, env_label):
     over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(over)
     tel = take.tel_at(t)
+    # the camera's own status line (drawn at record time) is replaced with the rescaled battery
+    m = tel.get("mission") or {}
+    d.rectangle([cx, cy + ch - 26, cx + 360, cy + ch], fill=(20, 20, 20, 255))
+    if m.get("phase") and m.get("phase") != "IDLE":
+        d.text((cx + 8, cy + ch - 24), f"{m['phase']}  |  photos {m.get('photos', 0)}  |  battery "
+               f"{batt(m.get('battery', 100)):.0f}%", font=F_TINY, fill=(255, 230, 80))
     d.text((sx, 30), f"TALON  ·  {env_label}", font=F_BADGE, fill=ACCENT)
     d.text((sx + 520, 40), "Simulator view (AirSim)", font=F_SMALL, fill=DIM)
     d.text((cx, 40), "Drone camera: what TALON sees", font=F_SMALL, fill=DIM)
@@ -359,14 +365,14 @@ def report_card(take):
     s = C.take_summary(take)
     lines = [f"2 wind turbines + solar farm  ·  {len(take.photos)} photos  ·  {s['distance_m']:.0f} m flown in "
              f"{s['duration_s'] / 60:.1f} min  ·  5 spoken commands",
-             "Gemini co-pilot: 4 risks anticipated and avoided (rotor discs, people on the track, "
-             "route through a rotor, overhead lines)"]
+             "Gemini co-pilot: 4 risks anticipated and avoided",
+             "(rotor discs, people on the track, a route through a rotor, overhead lines)"]
     y = 190
     for ln in lines:
         d.text((104, y), ln, font=C.F_SUB, fill=DIM)
         y += 52
     out = np.array(img)[:, :, ::-1].copy()
-    y = 340
+    y = 400
     rows = [("REPAIR", RED, "Turbine 1 · blade B · leading-edge erosion ~40 cm, 3.5 m from tip · confidence 0.91",
              [f for f in take.findings if "zoom" in f["message"]]),
             ("CLEAN", AMBER, "Solar farm · rows 4 and 7 · heavy soiling on 3 panels · confidence 0.84",
@@ -375,16 +381,16 @@ def report_card(take):
     for tag, col, text, imgs in rows:
         if imgs:
             paste(out, take.thumb(imgs[-1]["telemetry"]["image"], (400, 225)), 1400, y - 20, 400, 225, border=col)
-        y += 240
+        y += 220
     img = Image.fromarray(out[:, :, ::-1])
     d = ImageDraw.Draw(img)
-    y = 340
+    y = 400
     for tag, col, text, imgs in rows:
         rounded(d, (104, y, 260, y + 54), col, r=10)
         d.text((124, y + 8), tag, font=F_BADGE, fill=(15, 15, 15))
         for i, ln in enumerate(wrap(text, C.F_SUB, 1080, d)[:2]):
             d.text((290, y + 4 + i * 48), ln, font=C.F_SUB, fill=WHITE)
-        y += 240
+        y += 220
     return np.array(img)[:, :, ::-1].copy()
 
 

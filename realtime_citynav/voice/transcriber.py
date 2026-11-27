@@ -129,12 +129,14 @@ class VoiceTranscriber:
             log_event("VOICE_TRANSCRIBED", result)
             return result
         except Exception as e:
-            print(f"[VoiceTranscriber] Gemini audio transcription error: {e}")
+            from realtime_citynav import llm_status
+            llm_status.record("voice transcription", e)
+            print(f"[VoiceTranscriber] {llm_status.VOICE_UNREACHABLE}")
             fallback_res = {
                 "transcript": "",
                 "confidence": 0.0,
                 "is_emergency": False,
-                "error": str(e),
+                "error": llm_status.VOICE_UNREACHABLE,
                 "source": "error_fallback",
                 "latency_ms": (time.perf_counter() - t0) * 1000.0
             }
