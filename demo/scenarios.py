@@ -361,3 +361,22 @@ NH_COUNT = [
        timeout=150, hold=14, speed=1.0),
 ]
 SCENARIOS["nh_count"] = NH_COUNT
+
+
+# class demo v3 (Nov 27): commands go through the voice-command route (transcripts), trees are
+# cleared by flying at 28 m, the Gemini copilot comments live; nothing is listed ahead on screen
+def _V(section, text, timeout=150, hold=6, speed=2.0, until=("task_done",)):
+    return {**_S(section, text, timeout, hold, speed, until), "do": "voice"}
+
+
+NH_FOUR3 = [
+    {"do": "takeoff", "section": "Takeoff", "caption": "Arm and climb",
+     "until": ("altitude_ge", 7.0), "timeout": 30, "hold_after": 3, "speedup": 1.5},
+    _V("1. Object by colour and side", "Fly to the blue car on the left"),
+    _V("2. Hover over an object", "Hover over the swimming pool"),
+    _V("Look around", "Turn around", timeout=40, hold=7, speed=1.0),
+    _V("3. Orbit a building", "Circle the house in front of you", timeout=240, speed=3.0,
+       until=("revolutions_ge", 1.0)),
+    _V("4. Rooftop landing", "Land on the roof of the nearest house", timeout=200, hold=6),
+]
+SCENARIOS["nh_four3"] = NH_FOUR3

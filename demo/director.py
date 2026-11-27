@@ -185,7 +185,7 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
         # condition look satisfied by the previous state.
         ack_latency = None
         t_sent = t0
-        if action == "chat" and not dry:
+        if action in ("chat", "voice") and not dry:
             while time.time() - t0 < ACK_TIMEOUT:
                 acks = [n for n in link.narrations_since(t0) if n.get("event_type") in ACK_EVENTS]
                 if acks:
@@ -260,7 +260,7 @@ def run(scenario_name: str, base: str, out_dir: str, dry: bool = False):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
-    ap.add_argument("--base", default="http://127.0.0.1:5000")
+    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5020"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry", action="store_true", help="log only, send no commands")
     a = ap.parse_args()

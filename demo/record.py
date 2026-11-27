@@ -59,11 +59,27 @@ except Exception:
 
 
 # ------------------------------------------------------------------ windows
-def find_window(substrings):
+def port_owner(port: int):
+    """PID of the process listening on `port` (the simulator that owns this worktree's RPC port)."""
+    import subprocess
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          f"(Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
+                         capture_output=True, text=True).stdout.split()
+    return int(out[0]) if out else None
+
+
+def find_window(substrings, pid=None):
+    """Visible window whose title contains one of `substrings`; with `pid`, only that process's
+    windows (several simulators with the same title can run side by side)."""
     hits = []
 
     def cb(h, _):
         n = user32.GetWindowTextLengthW(h)
+        if pid is not None:
+            owner = W.DWORD()
+            user32.GetWindowThreadProcessId(h, ctypes.byref(owner))
+            if owner.value != pid:
+                return True
         if n and user32.IsWindowVisible(h):
             buf = ctypes.create_unicode_buffer(n + 1)
             user32.GetWindowTextW(h, buf, n + 1)
@@ -175,16 +191,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--base", default="http://127.0.0.1:5000")
-    ap.add_argument("--window", default="CityEnviron,AirSimNH,Blocks")
+    ap.add_argument("--base", default="http://127.0.0.1:" + os.environ.get("TALON_DASH_PORT", "5020"))
+    ap.add_argument("--window", default="AirSimNH")
+    ap.add_argument("--rpc-port", type=int, default=int(os.environ.get("TALON_RPC_PORT", "41471")),
+                    help="record only the simulator that listens on this AirSim port")
     ap.add_argument("--preroll", type=float, default=3.0)
     ap.add_argument("--postroll", type=float, default=3.0)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
-    hwnd, title = find_window(a.window.split(","))
+    sim_pid = port_owner(a.rpc_port)
+    if sim_pid is None:
+        sys.exit(f"no simulator is listening on port {a.rpc_port}")
+    hwnd, title = find_window(a.window.split(","), sim_pid)
     if not hwnd:
-        sys.exit(f"simulator window not found ({a.window})")
+        sys.exit(f"simulator window of PID {sim_pid} not found ({a.window})")
     set_topmost(hwnd, True)  # restores a minimized window
     set_topmost(hwnd, False)  # PrintWindow does not need it on top
     time.sleep(0.5)
